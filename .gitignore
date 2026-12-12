@@ -1,8 +1,8 @@
 # Binaries & build outputs
 /bin/
 /dist/
-llm-guard
-llm-guard.exe
+/llm-guard
+/llm-guard.exe
 *.exe
 *.test
 *.out

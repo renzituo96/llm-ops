@@ -17,6 +17,7 @@ help:
 	@echo "  make clean        清理构建产物"
 
 build:
+	mkdir -p bin
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/$(APP_NAME) ./cmd/llm-guard
 
 test:
