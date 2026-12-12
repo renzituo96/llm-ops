@@ -971,6 +971,12 @@ start_docker_stack() {
   if [[ "$(uname -s)" == "Linux" ]]; then
     compose_files="${compose_files}:docker-compose.host-net.yml"
     ok "Linux 环境自动启用非特权 host-net 模式（支持 127.0.0.1 自定义端口，保持宿主机隔离）"
+    if [[ -r /proc/1/mountinfo ]] && awk '$5 == "/" { for (i=7; i<=NF && $i != "-"; i++) if ($i ~ /^(shared|master):/) { found=1; exit } } END { exit !found }' /proc/1/mountinfo 2>/dev/null; then
+      compose_files="${compose_files}:docker-compose.node-rootfs.yml"
+      ok "宿主机根挂载支持 rslave，已启用全盘挂载点监控 (docker-compose.node-rootfs.yml)"
+    else
+      info "检测到容器嵌套/非共享根挂载（如 Cloud Studio/DinD/WSL2），node-exporter 自动采用免 rslave 兼容模式"
+    fi
     if [[ "$ENABLE_SYSTEMD_HEAL" == "true" ]] || grep -qE 'type:\s*"systemd"' "${LLM_OPS_DIR}/config.yaml" 2>/dev/null; then
       compose_files="${compose_files}:docker-compose.systemd.yml"
       ok "检测到 Systemd 自愈目标，已按需启用 docker-compose.systemd.yml"

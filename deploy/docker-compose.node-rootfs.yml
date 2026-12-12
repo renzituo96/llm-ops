@@ -1,0 +1,22 @@
+# 宿主机全盘挂载点监控叠加配置（仅在宿主机 / 支持 shared/slave 挂载传播时由 install.sh 自动启用）
+# 在 Cloud Studio / Docker-in-Docker / Codespaces / WSL2 / macOS 等非共享根挂载环境下自动跳过，
+# 避免 Docker 报错: "path / is mounted on / but it is not a shared or slave mount"
+
+services:
+  node-exporter:
+    command:
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
+      - "--path.rootfs=/rootfs"
+      - "--collector.disable-defaults"
+      - "--collector.cpu"
+      - "--collector.meminfo"
+      - "--collector.loadavg"
+      - "--collector.filesystem"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|rootfs|etc|run|var/lib/docker/.+)($$|/)"
+      - "--collector.diskstats"
+      - "--collector.netdev"
+      - "--collector.vmstat"
+      - "--collector.uname"
+    volumes:
+      - "/:/rootfs:ro,rslave"

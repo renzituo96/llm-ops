@@ -92,6 +92,7 @@ services:
       - GF_ANALYTICS_REPORTING_ENABLED=false
       - GF_ANALYTICS_CHECK_FOR_UPDATES=false
       - GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+      - GF_PLUGINS_PREINSTALL_DISABLED=true
       - GF_NEWS_NEWS_FEED_ENABLED=false
       - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/llm-stability.json
     volumes:
@@ -110,19 +111,21 @@ services:
     container_name: llm-ops-node-exporter
     restart: unless-stopped
     command:
-      - "--path.rootfs=/host"
+      - "--path.procfs=/host/proc"
+      - "--path.sysfs=/host/sys"
       - "--collector.disable-defaults"
       - "--collector.cpu"
       - "--collector.meminfo"
       - "--collector.loadavg"
       - "--collector.filesystem"
-      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker/.+)($$|/)"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|rootfs|etc|run|var/lib/docker/.+)($$|/)"
       - "--collector.diskstats"
       - "--collector.netdev"
       - "--collector.vmstat"
       - "--collector.uname"
     volumes:
-      - "/:/host:ro,rslave"
+      - "/proc:/host/proc:ro"
+      - "/sys:/host/sys:ro"
     mem_limit: 48m
     cpus: "0.20"
     networks:
