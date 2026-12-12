@@ -1,0 +1,138 @@
+name: CI & Publish GHCR Image
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  verify:
+    name: Go Test, Vet & Config Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Go vet
+        run: go vet ./...
+
+      - name: Go unit tests (race detector)
+        run: go test -v -race ./...
+
+      - name: Build static binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/llm-guard ./cmd/llm-guard
+
+      - name: Validate example config with llm-guard check
+        run: ./bin/llm-guard check -config configs/config.example.yaml
+
+      - name: Validate shell scripts syntax
+        run: |
+          bash -n scripts/install.sh
+          bash -n scripts/llm-ops.sh
+          bash -n scripts/native-ctl.sh
+
+      - name: Validate Grafana dashboard JSON files
+        run: |
+          for f in deploy/grafana/dashboards/*.json; do
+            python3 -m json.tool "$f" >/dev/null
+            echo "Valid JSON: $f"
+          done
+
+      - name: Validate Prometheus config & alert rules
+        run: |
+          docker run --rm --entrypoint promtool \
+            -v "${{ github.workspace }}/deploy/prometheus:/etc/prometheus:ro" \
+            prom/prometheus:v2.55.1 check config /etc/prometheus/prometheus.yml
+
+      - name: Validate Alertmanager config
+        run: |
+          docker run --rm --entrypoint amtool \
+            -v "${{ github.workspace }}/deploy/alertmanager:/etc/alertmanager:ro" \
+            prom/alertmanager:v0.27.0 check-config /etc/alertmanager/alertmanager.yml
+
+  docker-publish:
+    name: Build & Push Multi-Arch Image to GHCR
+    needs: verify
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release-binaries:
+    name: Build & Publish Native Static Binaries (for No-Docker Cloud GPUs)
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Cross-compile linux/amd64 and linux/arm64 static binaries
+        run: |
+          mkdir -p dist
+          VERSION="${GITHUB_REF_NAME}"
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/llm-guard-linux-amd64 ./cmd/llm-guard
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o dist/llm-guard-linux-arm64 ./cmd/llm-guard
+          sha256sum dist/llm-guard-linux-* > dist/checksums.txt
+
+      - name: Upload binaries to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/llm-guard-linux-amd64
+            dist/llm-guard-linux-arm64
+            dist/checksums.txt

@@ -1,0 +1,21 @@
+# Linux 宿主机网络轻量叠加配置（非特权模式，install.sh 在 Linux 服务器上默认自动启用）
+# 优势：
+# 1. llm-guard 直接访问 127.0.0.1:<任意自定义端口>（含仅监听回环地址的 Ollama/vLLM）
+# 2. 完全非特权容器，不申请 privileged / pid:host，最大化保障宿主机安全隔离
+# 3. 通过 extra_hosts 让 Prometheus/Alertmanager 零改动访问 http://llm-guard:9108
+
+services:
+  llm-guard:
+    network_mode: host
+    ports: !reset []
+    networks: !reset []
+
+  prometheus:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "llm-guard:host-gateway"
+
+  alertmanager:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      - "llm-guard:host-gateway"

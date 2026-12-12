@@ -1,0 +1,134 @@
+# ==============================================================================
+# LLM-Ops (llm-guard) 配置文件示例
+# 复制为 config.yaml 并按需修改；支持 ${ENV_VAR} 环境变量替换
+# 支持任意自定义端口、主流推理引擎、Docker 容器与宿主机 Systemd 混合监控
+# ==============================================================================
+
+server:
+  listen: ":9108"                  # llm-guard 监听地址 (/metrics, /api/v1/*)
+  log_level: "info"                # debug | info | warn | error
+  incident_dir: "./incidents"      # 重启前故障现场快照保存目录
+  max_incident_files: 50           # 最多保留快照文件数，防止占满磁盘
+
+collector:
+  gpu_enabled: true                # 是否采集 NVIDIA GPU 指标（基于轻量 nvidia-smi，0 显存占用）
+  gpu_interval: "15s"              # GPU 指标采样周期
+  docker_enabled: true             # 是否采集目标 Docker 容器指标（重启次数/OOMKilled/内存）
+  docker_socket: "/var/run/docker.sock"
+  docker_interval: "15s"
+
+# ==============================================================================
+# 被监控的大模型目标列表（支持任意自定义端口与路径前缀）
+# 支持引擎: auto | vllm | ollama | sglang | llamacpp | tgi | xinference | lmdeploy | localai | openai
+# ==============================================================================
+targets:
+  # 示例 1：Docker 部署的 vLLM（自定义端口 18000）
+  - name: "vllm-qwen-72b"
+    engine: "auto"                 # 填 auto 将自动识别推理引擎与已加载模型名
+    base_url: "http://127.0.0.1:18000"
+    api_key: "${VLLM_API_KEY}"     # 可选：Bearer Token 鉴权
+    model: ""                      # 留空自动从 /v1/models 获取
+    health_path: ""                # 留空按引擎自动选择 (/health, /api/tags, /v1/models)
+    metrics_url: ""                # 留空自动探测 <base_url>/metrics 并同步给 Prometheus HTTP SD
+    probe:
+      l1_interval: "15s"           # L1 端口/健康接口存活检查周期
+      l1_timeout: "5s"
+      l2_enabled: true             # 开启 L2 语义级真实推理探活（精准抓假死/死锁）
+      l2_interval: "60s"           # 推理探活周期（低频低开销）
+      l2_timeout: "25s"            # 首字超时阈值
+      l2_prompt: "hi"
+      l2_max_tokens: 1
+    heal:
+      enabled: true                # 是否开启自动自愈重启
+      type: "docker"               # docker | systemd | command | none
+      docker_container: "vllm-qwen"
+      systemd_service: ""
+      restart_command: ""
+      failure_threshold: 3         # 连续失败 3 次触发自动自愈
+      cooldown: "2m"               # 自愈后冷却时间（等待模型重新加载权重）
+      max_restarts: 3              # 窗口内最大重启次数，超限则熔断防雪崩
+      restart_window: "15m"
+      snapshot_lines: 200          # 重启前抓取最后 N 行日志作为故障现场
+
+  # 示例 2：宿主机 Systemd 部署的 Ollama（自定义端口 21434）
+  - name: "ollama-deepseek"
+    engine: "ollama"
+    base_url: "http://127.0.0.1:21434"
+    api_key: ""
+    model: ""                      # 留空自动从 /api/tags 获取首个已部署模型
+    health_path: ""
+    metrics_url: ""
+    probe:
+      l1_interval: "15s"
+      l1_timeout: "5s"
+      l2_enabled: true
+      l2_interval: "90s"
+      l2_timeout: "30s"
+      l2_prompt: "hi"
+      l2_max_tokens: 1
+    heal:
+      enabled: true
+      type: "systemd"
+      docker_container: ""
+      systemd_service: "ollama.service"
+      restart_command: ""
+      failure_threshold: 3
+      cooldown: "90s"
+      max_restarts: 3
+      restart_window: "15m"
+      snapshot_lines: 200
+
+# ==============================================================================
+# 多渠道告警通知配置（留空 webhook / token 即不启用该渠道）
+# Alertmanager 告警 + llm-guard 自愈事件均会自动路由到以下已启用渠道
+# ==============================================================================
+notify:
+  title_prefix: "[LLM-Ops]"
+  timeout: "10s"
+
+  # 1. 飞书 / Lark 群机器人
+  feishu:
+    enabled: false
+    webhook_url: "${FEISHU_WEBHOOK_URL}"
+    secret: "${FEISHU_SECRET}"     # 可选：签名校验密钥
+
+  # 2. 钉钉群机器人
+  dingtalk:
+    enabled: false
+    webhook_url: "${DINGTALK_WEBHOOK_URL}"
+    secret: "${DINGTALK_SECRET}"   # 可选：加签密钥 SEC...
+
+  # 3. 企业微信群机器人
+  wecom:
+    enabled: false
+    webhook_url: "${WECOM_WEBHOOK_URL}"
+
+  # 4. Telegram Bot
+  telegram:
+    enabled: false
+    bot_token: "${TELEGRAM_BOT_TOKEN}"
+    chat_id: "${TELEGRAM_CHAT_ID}"
+    api_base: "https://api.telegram.org"
+
+  # 5. Slack Incoming Webhook
+  slack:
+    enabled: false
+    webhook_url: "${SLACK_WEBHOOK_URL}"
+
+  # 6. SMTP 邮件告警
+  email:
+    enabled: false
+    smtp_host: "${SMTP_HOST}"      # 如 smtp.qq.com / smtp.gmail.com
+    smtp_port: 587
+    username: "${SMTP_USERNAME}"
+    password: "${SMTP_PASSWORD}"
+    from: "${SMTP_FROM}"
+    to:
+      - "${SMTP_TO}"
+    use_tls: false                 # 465 端口隐式 TLS 设为 true；587 STARTTLS 设为 false
+
+  # 7. 通用自定义 Webhook (JSON POST)
+  webhook:
+    enabled: false
+    url: "${CUSTOM_WEBHOOK_URL}"
+    bearer_token: "${CUSTOM_WEBHOOK_TOKEN}"

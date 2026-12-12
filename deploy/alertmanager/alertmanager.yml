@@ -1,0 +1,40 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: "llm-guard-gateway"
+  group_by: ["alertname", "target", "category"]
+  group_wait: 15s
+  group_interval: 2m
+  repeat_interval: 2h
+  routes:
+    # P0 熔断与宕机类告警快速聚合推送
+    - matchers:
+        - severity = "critical"
+      receiver: "llm-guard-gateway"
+      group_wait: 5s
+      repeat_interval: 30m
+
+# 告警抑制：避免同一故障引发雪崩式告警轰炸
+inhibit_rules:
+  # 1. 若同一告警已触发 critical，则抑制同标签的 warning
+  - source_matchers:
+      - severity = "critical"
+    target_matchers:
+      - severity = "warning"
+    equal: ["target", "gpu", "mountpoint", "category"]
+
+  # 2. 若服务 L1 已经完全宕机，抑制 L2 假死告警
+  - source_matchers:
+      - alertname = "LLMServiceDown"
+    target_matchers:
+      - alertname = "LLMInferenceHang"
+    equal: ["target"]
+
+receivers:
+  # 统一转发至 llm-guard 内置多渠道网关（自动渲染飞书/钉钉/企微/Telegram/Slack/邮件卡片）
+  - name: "llm-guard-gateway"
+    webhook_configs:
+      - url: "http://llm-guard:9108/api/v1/alertmanager/webhook"
+        send_resolved: true
+        max_alerts: 10

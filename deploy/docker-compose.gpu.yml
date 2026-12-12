@@ -1,0 +1,12 @@
+# 轻量 NVIDIA GPU 监控叠加配置（仅申请 utility 能力获取 nvidia-smi，绝对 0 显存占用）
+# 使用前提：宿主机已安装 NVIDIA 驱动与 nvidia-container-toolkit
+
+services:
+  llm-guard:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [utility]

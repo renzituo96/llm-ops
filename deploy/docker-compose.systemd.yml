@@ -1,0 +1,7 @@
+# 可选：宿主机 Systemd 模型自愈叠加配置（仅当你托管宿主机 Systemd 裸机模型并需要容器内自动 systemctl restart 时启用）
+# 启用方式：在 deploy/.env 的 COMPOSE_FILE 中追加 :docker-compose.systemd.yml，或安装时加 --enable-systemd-heal
+
+services:
+  llm-guard:
+    pid: host
+    privileged: true

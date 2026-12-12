@@ -1,0 +1,158 @@
+name: llm-ops
+
+# ==============================================================================
+# LLM-Ops 轻量化大模型运维平台 (Prometheus + Grafana + Alertmanager + llm-guard)
+# 资源硬隔离：整套平台 GPU 显存 0 占用，总内存硬上限 < 900MB（日常 ~350-500MB）
+# ==============================================================================
+
+services:
+  llm-guard:
+    image: ${LLM_OPS_IMAGE:-ghcr.io/renzituo96/llm-ops:latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    container_name: llm-ops-guard
+    restart: unless-stopped
+    ports:
+      - "${LLM_GUARD_PORT:-9108}:9108"
+    volumes:
+      - "${LLM_OPS_CONFIG_PATH:-../config.yaml}:/etc/llm-ops/config.yaml:ro"
+      - "${LLM_OPS_INCIDENT_DIR:-../incidents}:/var/lib/llm-ops/incidents"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - LLM_GUARD_CONFIG=/etc/llm-ops/config.yaml
+      - LLM_GUARD_PORT=${LLM_GUARD_PORT:-9108}
+      - LLM_OPS_PROM_SD_HOST=host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 128m
+    cpus: "0.50"
+    networks:
+      - llm-ops-net
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: llm-ops-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-7d}"
+      - "--storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-2GB}"
+      - "--web.enable-lifecycle"
+      - "--web.console.libraries=/usr/share/prometheus/console_libraries"
+      - "--web.console.templates=/usr/share/prometheus/consoles"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - "./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro"
+      - "prometheus-data:/prometheus"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 384m
+    cpus: "0.50"
+    depends_on:
+      - llm-guard
+    networks:
+      - llm-ops-net
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: llm-ops-alertmanager
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+      - "--storage.path=/alertmanager"
+      - "--data.retention=72h"
+    ports:
+      - "${ALERTMANAGER_PORT:-9093}:9093"
+    volumes:
+      - "./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"
+      - "alertmanager-data:/alertmanager"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 64m
+    cpus: "0.25"
+    networks:
+      - llm-ops-net
+
+  grafana:
+    image: grafana/grafana-oss:11.3.0
+    container_name: llm-ops-grafana
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-llmops123}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+      - GF_ANALYTICS_CHECK_FOR_UPDATES=false
+      - GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false
+      - GF_NEWS_NEWS_FEED_ENABLED=false
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/llm-stability.json
+    volumes:
+      - "./grafana/provisioning:/etc/grafana/provisioning:ro"
+      - "./grafana/dashboards:/var/lib/grafana/dashboards:ro"
+      - "grafana-data:/var/lib/grafana"
+    mem_limit: 256m
+    cpus: "0.50"
+    depends_on:
+      - prometheus
+    networks:
+      - llm-ops-net
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: llm-ops-node-exporter
+    restart: unless-stopped
+    command:
+      - "--path.rootfs=/host"
+      - "--collector.disable-defaults"
+      - "--collector.cpu"
+      - "--collector.meminfo"
+      - "--collector.loadavg"
+      - "--collector.filesystem"
+      - "--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc|run|var/lib/docker/.+)($$|/)"
+      - "--collector.diskstats"
+      - "--collector.netdev"
+      - "--collector.vmstat"
+      - "--collector.uname"
+    volumes:
+      - "/:/host:ro,rslave"
+    mem_limit: 48m
+    cpus: "0.20"
+    networks:
+      - llm-ops-net
+
+  # 可选专业进阶组件：按需通过 --profile dcgm 开启 NVIDIA 官方 DCGM Exporter
+  dcgm-exporter:
+    image: nvcr.io/nvidia/k8s/dcgm-exporter:3.3.8-3.6.0-ubuntu22.04
+    container_name: llm-ops-dcgm-exporter
+    profiles: ["dcgm"]
+    restart: unless-stopped
+    ports:
+      - "${DCGM_PORT:-9400}:9400"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    mem_limit: 256m
+    cpus: "0.30"
+    networks:
+      - llm-ops-net
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+
+networks:
+  llm-ops-net:
+    driver: bridge

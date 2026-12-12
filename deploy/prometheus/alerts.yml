@@ -1,0 +1,195 @@
+groups:
+  # ============================================================================
+  # 1. 大模型推理服务可用性与假死告警
+  # ============================================================================
+  - name: llm-service-stability
+    rules:
+      - alert: LLMServiceDown
+        expr: llm_guard_target_up == 0
+        for: 30s
+        labels:
+          severity: critical
+          category: llm
+        annotations:
+          summary: "大模型服务宕机：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} ({{ $labels.engine }}) L1 健康检查持续 30 秒不可用，请检查进程或自动自愈状态。"
+
+      - alert: LLMInferenceHang
+        expr: llm_guard_target_up == 1 and llm_guard_l2_inference_up == 0
+        for: 2m
+        labels:
+          severity: critical
+          category: llm
+        annotations:
+          summary: "大模型疑似假死/推理卡死：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} ({{ $labels.engine }}) 端口/健康接口仍存活，但 L2 真实推理探活持续失败超过 2 分钟，极可能发生 CUDA/NCCL 死锁或推理阻塞。"
+
+      - alert: LLMSlowTTFT
+        expr: llm_guard_l2_ttft_seconds > 8
+        for: 3m
+        labels:
+          severity: warning
+          category: llm
+        annotations:
+          summary: "大模型首字延迟 (TTFT) 过高：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} L2 推理探活 TTFT 达到 {{ $value | printf \"%.2f\" }}s（阈值 8s），可能存在请求积压或显存抖动。"
+
+      - alert: LLMKVCacheHigh
+        expr: llm_guard_engine_kv_cache_usage_ratio > 0.85
+        for: 2m
+        labels:
+          severity: warning
+          category: llm
+        annotations:
+          summary: "KV Cache 使用率偏高：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} KV Cache 使用率已达 {{ $value | humanizePercentage }}，接近吞吐拐点。"
+
+      - alert: LLMKVCacheCritical
+        expr: llm_guard_engine_kv_cache_usage_ratio > 0.95
+        for: 1m
+        labels:
+          severity: critical
+          category: llm
+        annotations:
+          summary: "KV Cache 即将打满：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} KV Cache 使用率已达 {{ $value | humanizePercentage }}，新请求即将被抢占或超时。"
+
+      - alert: LLMRequestQueueBacklog
+        expr: llm_guard_engine_requests_waiting > 20
+        for: 2m
+        labels:
+          severity: warning
+          category: llm
+        annotations:
+          summary: "大模型推理请求排队积压：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} 等待队列长度持续超过 20（当前 {{ $value }}），建议关注并发与显存瓶颈。"
+
+      - alert: LLMCircuitBreakerTripped
+        expr: llm_guard_circuit_breaker_open == 1
+        for: 0s
+        labels:
+          severity: critical
+          category: self-heal
+        annotations:
+          summary: "【P0 熔断】大模型自愈已停止重启：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} 在统计窗口内达到最大重启次数上限仍未恢复，自愈熔断器已打开，请立即人工排查故障现场快照！"
+
+      - alert: LLMFrequentAutoRestarts
+        expr: increase(llm_guard_heal_attempts_total[15m]) >= 2
+        for: 0s
+        labels:
+          severity: warning
+          category: self-heal
+        annotations:
+          summary: "大模型频繁触发自动重启：{{ $labels.target }}"
+          description: "目标模型 {{ $labels.target }} 过去 15 分钟内已触发 {{ $value | printf \"%.0f\" }} 次自愈重启，请及时排查根因（OOM / 驱动异常 / 显存泄漏）。"
+
+      - alert: LLMContainerOOMKilled
+        expr: llm_guard_container_oom_killed == 1
+        for: 0s
+        labels:
+          severity: critical
+          category: container
+        annotations:
+          summary: "大模型容器触发系统 OOMKilled：{{ $labels.target }}"
+          description: "容器 {{ $labels.container }} 因系统内存不足被内核 OOM Killer 强制终止，请检查容器内存限额或模型量化配置。"
+
+  # ============================================================================
+  # 2. GPU 显存、温度与死锁特征告警
+  # ============================================================================
+  - name: gpu-hardware-health
+    rules:
+      - alert: GPUMemoryHigh
+        expr: llm_gpu_memory_used_ratio > 0.92
+        for: 3m
+        labels:
+          severity: warning
+          category: gpu
+        annotations:
+          summary: "GPU 显存占用过高：GPU-{{ $labels.gpu }} ({{ $labels.name }})"
+          description: "GPU-{{ $labels.gpu }} 显存使用率达到 {{ $value | humanizePercentage }}，存在 CUDA OOM 风险。"
+
+      - alert: GPUMemoryCritical
+        expr: llm_gpu_memory_used_ratio > 0.97
+        for: 1m
+        labels:
+          severity: critical
+          category: gpu
+        annotations:
+          summary: "GPU 显存即将耗尽：GPU-{{ $labels.gpu }} ({{ $labels.name }})"
+          description: "GPU-{{ $labels.gpu }} 显存使用率高达 {{ $value | humanizePercentage }}，随时可能发生 CUDA OOM 崩溃！"
+
+      - alert: GPUTemperatureHigh
+        expr: llm_gpu_temperature_celsius > 82
+        for: 2m
+        labels:
+          severity: warning
+          category: gpu
+        annotations:
+          summary: "GPU 温度偏高：GPU-{{ $labels.gpu }} ({{ $labels.name }})"
+          description: "GPU-{{ $labels.gpu }} 当前温度 {{ $value }}°C，接近降频阈值，请检查散热风道或风扇。"
+
+      - alert: GPUTemperatureCritical
+        expr: llm_gpu_temperature_celsius > 88
+        for: 1m
+        labels:
+          severity: critical
+          category: gpu
+        annotations:
+          summary: "GPU 严重过热：GPU-{{ $labels.gpu }} ({{ $labels.name }})"
+          description: "GPU-{{ $labels.gpu }} 当前温度高达 {{ $value }}°C，随时可能触发硬件过热保护断电/掉卡！"
+
+      - alert: GPUSuspectedDeadlock
+        expr: (llm_gpu_memory_used_ratio > 0.70 and llm_gpu_utilization_percent < 2) and on() (sum(llm_guard_engine_requests_waiting) > 0)
+        for: 3m
+        labels:
+          severity: critical
+          category: gpu
+        annotations:
+          summary: "GPU 疑似推理死锁：GPU-{{ $labels.gpu }} ({{ $labels.name }})"
+          description: "GPU-{{ $labels.gpu }} 显存占用超过 70% 且模型存在排队请求，但核心算力利用率持续 3 分钟低于 2%，高度疑似多卡通信/推理死锁。"
+
+  # ============================================================================
+  # 3. 宿主机基础资源健康告警
+  # ============================================================================
+  - name: host-node-health
+    rules:
+      - alert: NodeMemoryHigh
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) > 0.90
+        for: 3m
+        labels:
+          severity: warning
+          category: node
+        annotations:
+          summary: "服务器系统内存紧张"
+          description: "宿主机内存使用率已达 {{ $value | humanizePercentage }}，高负载时可能触发 OOM Killer 杀掉大模型进程。"
+
+      - alert: NodeDiskSpaceLow
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) < 0.15
+        for: 5m
+        labels:
+          severity: warning
+          category: node
+        annotations:
+          summary: "服务器磁盘剩余空间不足：{{ $labels.mountpoint }}"
+          description: "挂载点 {{ $labels.mountpoint }} 剩余可用空间仅 {{ $value | humanizePercentage }}，请注意清理日志或旧权重缓存。"
+
+      - alert: NodeDiskSpaceCritical
+        expr: (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"}) < 0.08
+        for: 2m
+        labels:
+          severity: critical
+          category: node
+        annotations:
+          summary: "服务器磁盘即将写满：{{ $labels.mountpoint }}"
+          description: "挂载点 {{ $labels.mountpoint }} 剩余可用空间不足 {{ $value | humanizePercentage }}，磁盘写满会导致模型推理与监控服务同时异常！"
+
+      - alert: NodeHighCPU
+        expr: (100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)) > 92
+        for: 5m
+        labels:
+          severity: warning
+          category: node
+        annotations:
+          summary: "服务器 CPU 持续满载"
+          description: "宿主机 CPU 利用率持续 5 分钟超过 92%（当前 {{ $value | printf \"%.1f\" }}%），可能拖慢 Token 分词与推理调度。"

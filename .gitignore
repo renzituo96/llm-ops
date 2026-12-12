@@ -1,0 +1,23 @@
+# Binaries & build outputs
+/bin/
+/dist/
+llm-guard
+llm-guard.exe
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Local runtime config & secrets
+.env
+config.yaml
+configs/config.yaml
+deploy/.env
+incidents/
+data/
+
+# IDE & OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

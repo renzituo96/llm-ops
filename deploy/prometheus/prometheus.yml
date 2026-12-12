@@ -1,0 +1,43 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+  external_labels:
+    platform: "llm-ops"
+
+rule_files:
+  - "/etc/prometheus/alerts.yml"
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - "alertmanager:9093"
+
+scrape_configs:
+  # 1. 核心守护与自愈引擎（含三层探活、统一推理指标、轻量 GPU 指标、目标容器状态）
+  - job_name: "llm-guard"
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - "llm-guard:9108"
+
+  # 2. 宿主机精简基础资源指标 (CPU/RAM/Disk/Network/OOM)
+  - job_name: "node"
+    static_configs:
+      - targets:
+          - "node-exporter:9100"
+
+  # 3. 动态自动发现任意自定义端口的大模型推理引擎原生 /metrics
+  #    当你在 config.yaml 修改模型端口或新增模型时，Prometheus 自动同步，无需手动改此文件！
+  - job_name: "llm-engines-native"
+    scrape_interval: 15s
+    http_sd_configs:
+      - url: "http://llm-guard:9108/api/v1/sd/targets"
+        refresh_interval: 30s
+
+  # 4. Prometheus 自监控（用于评估自身轻量化资源开销）
+  - job_name: "prometheus"
+    static_configs:
+      - targets:
+          - "localhost:9090"

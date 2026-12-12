@@ -1,0 +1,13 @@
+# 轻量 AMD ROCm GPU 监控叠加配置（通过 /dev/kfd 与 /dev/dri 透传 rocm-smi，0 显存占用）
+# 使用前提：宿主机已安装 AMD ROCm 驱动与 /opt/rocm
+
+services:
+  llm-guard:
+    devices:
+      - "/dev/kfd:/dev/kfd"
+      - "/dev/dri:/dev/dri"
+    volumes:
+      - "/opt/rocm:/opt/rocm:ro"
+    environment:
+      - PATH=/opt/rocm/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      - LD_LIBRARY_PATH=/opt/rocm/lib
