@@ -229,7 +229,7 @@ EOF
       next
     }
     { print }
-  ' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
+  ' "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" && cat "${CONFIG_FILE}.tmp" > "$CONFIG_FILE" && rm -f "${CONFIG_FILE}.tmp"
 
   if validate_config_file; then
     rm -f "${CONFIG_FILE}.bak"
@@ -237,7 +237,7 @@ EOF
     cmd_reload
   else
     error "新配置校验失败，已自动回滚到修改前备份！"
-    mv "${CONFIG_FILE}.bak" "$CONFIG_FILE"
+    cat "${CONFIG_FILE}.bak" > "$CONFIG_FILE" && rm -f "${CONFIG_FILE}.bak"
     exit 1
   fi
 }

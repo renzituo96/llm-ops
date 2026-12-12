@@ -91,3 +91,20 @@ func TestFormatAlertmanagerEvent(t *testing.T) {
 		t.Fatalf("unexpected formatted event: %+v", ev)
 	}
 }
+
+func TestDispatcher_DetectsFeishuProviderErrorCode(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":19024,"msg":"Key Words Not Found"}`))
+	}))
+	defer ts.Close()
+
+	d := NewDispatcher(config.NotifyConfig{
+		Timeout: "5s",
+		Feishu:  config.FeishuConfig{Enabled: true, WebhookURL: ts.URL},
+	}, nil)
+	res := d.Send(context.Background(), Event{Title: "test", Severity: "info", Status: "test", Summary: "hi"})
+	if res["feishu"] == "ok" {
+		t.Fatalf("expected non-zero Feishu JSON code to be reported as error, got ok")
+	}
+}

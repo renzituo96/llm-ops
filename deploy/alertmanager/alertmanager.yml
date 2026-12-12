@@ -8,11 +8,12 @@ route:
   group_interval: 2m
   repeat_interval: 2h
   routes:
-    # P0 熔断与宕机类告警快速聚合推送
+    # P0 熔断与宕机类告警快速聚合与快速恢复推送
     - matchers:
         - severity = "critical"
       receiver: "llm-guard-gateway"
       group_wait: 5s
+      group_interval: 30s
       repeat_interval: 30m
 
 # 告警抑制：避免同一故障引发雪崩式告警轰炸

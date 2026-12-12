@@ -696,7 +696,7 @@ start_docker_stack() {
   cat > "${LLM_OPS_DIR}/deploy/.env" <<EOF
 LLM_OPS_MODE=docker
 LLM_OPS_IMAGE=${LLM_OPS_IMAGE}
-LLM_OPS_CONFIG_PATH=${LLM_OPS_DIR}/config.yaml
+LLM_OPS_CONFIG_DIR=${LLM_OPS_DIR}
 LLM_OPS_INCIDENT_DIR=${LLM_OPS_DIR}/incidents
 COMPOSE_FILE=${compose_files}
 GRAFANA_PORT=${GRAFANA_PORT}

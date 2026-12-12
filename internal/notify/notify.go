@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
+	"net"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -194,7 +196,7 @@ func FormatAlertmanagerEvent(payload AlertmanagerPayload) Event {
 		desc := a.Annotations["description"]
 		line := fmt.Sprintf("- **%s**", name)
 		if target != "" {
-			line += fmt.Sprintf(" (`%s`)", target)
+			line += fmt.Sprintf(" [%s]", target)
 		}
 		if summary != "" {
 			line += ": " + summary
@@ -273,7 +275,7 @@ func (d *Dispatcher) sendFeishu(ctx context.Context, ev Event) error {
 		body["sign"] = sign
 	}
 
-	return d.postJSON(ctx, d.cfg.Feishu.WebhookURL, body, nil)
+	return d.postJSONCheckCode(ctx, d.cfg.Feishu.WebhookURL, body, nil, "code")
 }
 
 func signFeishu(secret, timestamp string) (string, error) {
@@ -313,7 +315,7 @@ func (d *Dispatcher) sendDingTalk(ctx context.Context, ev Event) error {
 			"text":  md,
 		},
 	}
-	return d.postJSON(ctx, targetURL, body, nil)
+	return d.postJSONCheckCode(ctx, targetURL, body, nil, "errcode")
 }
 
 func signDingTalk(secret, timestampMs string) string {
@@ -347,7 +349,7 @@ func (d *Dispatcher) sendWeCom(ctx context.Context, ev Event) error {
 			"content": md,
 		},
 	}
-	return d.postJSON(ctx, d.cfg.WeCom.WebhookURL, body, nil)
+	return d.postJSONCheckCode(ctx, d.cfg.WeCom.WebhookURL, body, nil, "errcode")
 }
 
 func (d *Dispatcher) sendTelegram(ctx context.Context, ev Event) error {
@@ -428,7 +430,8 @@ func (d *Dispatcher) sendEmail(ev Event) error {
 	msg := strings.Join([]string{
 		"From: " + from,
 		"To: " + strings.Join(recipients, ", "),
-		"Subject: " + ev.Title,
+		"Subject: " + mime.BEncoding.Encode("UTF-8", ev.Title),
+		"Date: " + time.Now().Format(time.RFC1123Z),
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=UTF-8",
 		"",
@@ -441,7 +444,8 @@ func (d *Dispatcher) sendEmail(ev Event) error {
 	}
 
 	if cfg.UseTLS {
-		conn, err := tls.Dial("tcp", addr, &tls.Config{ServerName: cfg.SMTPHost})
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{ServerName: cfg.SMTPHost})
 		if err != nil {
 			return fmt.Errorf("smtp tls dial: %w", err)
 		}
@@ -486,13 +490,38 @@ func (d *Dispatcher) sendWebhook(ctx context.Context, ev Event) error {
 }
 
 func (d *Dispatcher) postJSON(ctx context.Context, endpoint string, payload any, headers map[string]string) error {
-	raw, err := json.Marshal(payload)
+	_, err := d.postJSONRaw(ctx, endpoint, payload, headers)
+	return err
+}
+
+func (d *Dispatcher) postJSONCheckCode(ctx context.Context, endpoint string, payload any, headers map[string]string, codeField string) error {
+	respBody, err := d.postJSONRaw(ctx, endpoint, payload, headers)
 	if err != nil {
 		return err
 	}
+	if len(bytes.TrimSpace(respBody)) == 0 {
+		return nil
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(respBody, &parsed); err != nil {
+		return nil
+	}
+	if rawCode, ok := parsed[codeField]; ok {
+		if num, ok := rawCode.(float64); ok && int(num) != 0 {
+			return fmt.Errorf("provider error (%s=%d): %s", codeField, int(num), strings.TrimSpace(string(respBody)))
+		}
+	}
+	return nil
+}
+
+func (d *Dispatcher) postJSONRaw(ctx context.Context, endpoint string, payload any, headers map[string]string) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
@@ -500,14 +529,14 @@ func (d *Dispatcher) postJSON(ctx context.Context, endpoint string, payload any,
 	}
 	resp, err := d.httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return respBody, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
-	return nil
+	return respBody, nil
 }
 
 func escapeHTML(s string) string {

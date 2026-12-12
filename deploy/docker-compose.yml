@@ -16,7 +16,7 @@ services:
     ports:
       - "${LLM_GUARD_PORT:-9108}:9108"
     volumes:
-      - "${LLM_OPS_CONFIG_PATH:-../config.yaml}:/etc/llm-ops/config.yaml:ro"
+      - "${LLM_OPS_CONFIG_DIR:-..}:/etc/llm-ops:ro"
       - "${LLM_OPS_INCIDENT_DIR:-../incidents}:/var/lib/llm-ops/incidents"
       - "/var/run/docker.sock:/var/run/docker.sock"
     environment:
