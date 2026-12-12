@@ -68,10 +68,44 @@ func TestHealer_ThresholdCooldownCircuitBreakerAndSnapshot(t *testing.T) {
 		t.Fatalf("expected circuit breaker to trip after reaching max_restarts=2")
 	}
 
-	// Healthy probe should reset circuit breaker
+	// Healthy probes on both layers should reset circuit breaker
 	h.OnProbeResult(ctx, target, "l1", true, "")
+	h.OnProbeResult(ctx, target, "l2", true, "")
 	if h.IsCircuitOpen(target.Name) {
-		t.Fatalf("expected circuit breaker to reset after healthy probe")
+		t.Fatalf("expected circuit breaker to reset after healthy L1+L2 probes")
+	}
+}
+
+func TestHealer_L1HealthyDoesNotResetL2DeadlockFailures(t *testing.T) {
+	tmpDir := t.TempDir()
+	h := NewHealer(tmpDir, 5, nil, nil, nil, metrics.NewRegistry(), nil)
+	target := config.TargetConfig{
+		Name:    "deadlocked-llm",
+		BaseURL: "http://127.0.0.1:18082",
+		Heal: config.HealConfig{
+			Enabled:          true,
+			Type:             "command",
+			RestartCommand:   "echo recovered",
+			FailureThreshold: 3,
+			Cooldown:         "10ms",
+			MaxRestarts:      3,
+			RestartWindow:    "5m",
+			SnapshotLines:    20,
+		},
+	}
+
+	ctx := context.Background()
+	// Interleave healthy L1 /health probes between L2 inference timeouts (the exact silent deadlock pattern!)
+	h.OnProbeResult(ctx, target, "l2", false, "L2 timeout 1")
+	h.OnProbeResult(ctx, target, "l1", true, "")
+	h.OnProbeResult(ctx, target, "l1", true, "")
+	h.OnProbeResult(ctx, target, "l2", false, "L2 timeout 2")
+	h.OnProbeResult(ctx, target, "l1", true, "")
+	h.OnProbeResult(ctx, target, "l2", false, "L2 timeout 3")
+
+	waitForIncidents(t, h, 1)
+	if inc := h.Incidents()[0]; inc.Layer != "l2" || inc.Action != "restarted" {
+		t.Fatalf("expected L2 deadlock self-heal restart, got %+v", inc)
 	}
 }
 

@@ -33,11 +33,12 @@ type Incident struct {
 }
 
 type targetHealState struct {
-	consecutiveFailures int
-	lastRestart         time.Time
-	restartTimestamps   []time.Time
-	circuitOpen         bool
-	inFlight            bool
+	l1Failures        int
+	l2Failures        int
+	lastRestart       time.Time
+	restartTimestamps []time.Time
+	circuitOpen       bool
+	inFlight          bool
 }
 
 // Healer evaluates probe failures and performs safe, rate-limited auto-recovery with incident snapshots.
@@ -95,15 +96,25 @@ func (h *Healer) OnProbeResult(ctx context.Context, target config.TargetConfig, 
 	}
 
 	if healthy {
+		if layer == "l2" {
+			st.l2Failures = 0
+		} else {
+			st.l1Failures = 0
+		}
+		maxFailures := maxInt(st.l1Failures, st.l2Failures)
 		wasCircuitOpen := st.circuitOpen
-		st.consecutiveFailures = 0
-		st.circuitOpen = false
+		fullyHealthy := st.l1Failures == 0 && st.l2Failures == 0
+		if fullyHealthy {
+			st.circuitOpen = false
+		}
 		h.mu.Unlock()
 
-		h.reg.SetGauge("llm_guard_target_consecutive_failures", "Consecutive failed probes for this LLM target.", labels, 0)
-		h.reg.SetGauge("llm_guard_circuit_breaker_open", "Whether auto-healing circuit breaker is tripped (1=open/stopped, 0=closed).", labels, 0)
+		h.reg.SetGauge("llm_guard_target_consecutive_failures", "Consecutive failed probes for this LLM target.", labels, float64(maxFailures))
+		if fullyHealthy {
+			h.reg.SetGauge("llm_guard_circuit_breaker_open", "Whether auto-healing circuit breaker is tripped (1=open/stopped, 0=closed).", labels, 0)
+		}
 
-		if wasCircuitOpen && h.dispatcher != nil {
+		if wasCircuitOpen && fullyHealthy && h.dispatcher != nil {
 			go h.dispatcher.Send(context.Background(), notify.Event{
 				Title:    fmt.Sprintf("目标恢复正常：%s", target.Name),
 				Severity: "resolved",
@@ -115,15 +126,22 @@ func (h *Healer) OnProbeResult(ctx context.Context, target config.TargetConfig, 
 		return
 	}
 
-	st.consecutiveFailures++
-	failures := st.consecutiveFailures
-	h.reg.SetGauge("llm_guard_target_consecutive_failures", "Consecutive failed probes for this LLM target.", labels, float64(failures))
+	var layerFailures int
+	if layer == "l2" {
+		st.l2Failures++
+		layerFailures = st.l2Failures
+	} else {
+		st.l1Failures++
+		layerFailures = st.l1Failures
+	}
+	maxFailures := maxInt(st.l1Failures, st.l2Failures)
+	h.reg.SetGauge("llm_guard_target_consecutive_failures", "Consecutive failed probes for this LLM target.", labels, float64(maxFailures))
 
 	if !target.Heal.Enabled || target.Heal.Type == "none" {
 		h.mu.Unlock()
 		return
 	}
-	if failures < target.Heal.FailureThreshold {
+	if layerFailures < target.Heal.FailureThreshold {
 		h.mu.Unlock()
 		return
 	}
@@ -185,7 +203,8 @@ func (h *Healer) OnProbeResult(ctx context.Context, target config.TargetConfig, 
 	st.inFlight = true
 	st.lastRestart = now
 	st.restartTimestamps = append(st.restartTimestamps, now)
-	st.consecutiveFailures = 0
+	st.l1Failures = 0
+	st.l2Failures = 0
 	h.mu.Unlock()
 
 	go h.executeHeal(ctx, target, layer, reason)
@@ -436,6 +455,13 @@ func runCustomRestartCommand(ctx context.Context, command string) error {
 		return fmt.Errorf("command failed: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func pruneOldTimestamps(list []time.Time, cutoff time.Time) []time.Time {
