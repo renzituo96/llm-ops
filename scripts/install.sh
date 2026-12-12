@@ -131,7 +131,7 @@ download_file() {
   fi
   rm -f "$dest"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 8 --speed-time 12 --speed-limit 30720 -o "$dest" "$final_url"
+    curl -fsSL --connect-timeout 12 --speed-time 20 --speed-limit 5120 -o "$dest" "$final_url"
   elif command -v wget >/dev/null 2>&1; then
     wget -q --timeout=15 --tries=2 -O "$dest" "$final_url"
   else
@@ -279,12 +279,16 @@ prepare_workspace() {
     mkdir -p "$LLM_OPS_DIR"
     local cloned=false
     if command -v git >/dev/null 2>&1; then
-      if GIT_HTTP_LOW_SPEED_LIMIT=20480 GIT_HTTP_LOW_SPEED_TIME=15 \
-         git clone --depth 1 --branch "$LLM_OPS_BRANCH" "https://github.com/${LLM_OPS_REPO}.git" "$LLM_OPS_DIR" 2>/dev/null; then
-        cloned=true
-      else
+      for clone_url in \
+        "https://github.com/${LLM_OPS_REPO}.git" \
+        "https://gh-proxy.com/https://github.com/${LLM_OPS_REPO}.git"; do
+        if GIT_HTTP_LOW_SPEED_LIMIT=5120 GIT_HTTP_LOW_SPEED_TIME=15 \
+           git clone --depth 1 --branch "$LLM_OPS_BRANCH" "$clone_url" "$LLM_OPS_DIR" 2>/dev/null; then
+          cloned=true
+          break
+        fi
         rm -rf "${LLM_OPS_DIR:?}"/* "${LLM_OPS_DIR:?}"/.[!.]* 2>/dev/null || true
-      fi
+      done
     fi
     if [[ "$cloned" != "true" ]]; then
       info "通过多镜像 tarball 下载源码..."
