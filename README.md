@@ -61,6 +61,62 @@ cd llm-ops
 bash scripts/install.sh --build-local
 ```
 
+---
+
+## 镜像源失效排查与替换指南
+
+国内公共加速站（尤其是 GitHub 反代和 Docker Hub 公共加速源）可能随时间失效、限速或更换域名。如果安装时出现 **下载超时、连接被重置（`Connection reset`）、`404`/`502` 或拉取镜像卡住**，可按以下三种方式快速替换：
+
+### 方式一：无需改代码，通过环境变量一键替换（推荐）
+
+所有加速源均已在 [`scripts/install.sh`](scripts/install.sh) 中开放环境变量覆盖，直接把新源拼在命令前即可生效：
+
+```bash
+# 示例 1：gh-proxy.com 失效时，替换为其他可用的 GitHub 加速站（例如 ghfast.top 或你自建的代理）
+LLM_OPS_GH_PROXY="https://ghfast.top" \
+  curl -sSL https://ghfast.top/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh \
+  | LLM_OPS_GH_PROXY="https://ghfast.top" bash -s -- --cn
+
+# 示例 2：Docker 公共镜像源失效时，替换为自定义 Docker 镜像前缀（注意末尾带 /）
+LLM_OPS_DOCKER_REGISTRY_PREFIX="docker.1ms.run/" \
+  bash /opt/llm-ops/scripts/install.sh --cn
+
+# 示例 3：按需替换单个组件镜像（如 Alpine / Go / Prometheus / Grafana）
+LLM_OPS_ALPINE_MIRROR="mirrors.tuna.tsinghua.edu.cn" \
+LLM_OPS_GO_MIRROR="https://golang.google.cn/dl" \
+LLM_OPS_GRAFANA_MIRROR="https://dl.grafana.com/oss/release/" \
+  bash /opt/llm-ops/scripts/install.sh --cn
+```
+
+> **提示**：替换前可先用 `curl -I -L --connect-timeout 5 <镜像URL>` 检查是否返回 `200`/`302`，确认测活通过再执行安装。
+
+### 方式二：直接修改脚本与配置文件（永久替换 / Fork 自维护）
+
+所有镜像源均集中在 [`scripts/install.sh`](scripts/install.sh) 文件顶部（约第 22–36 行）与 [`deploy/.env`](deploy/.env.example)，对照下表即可精准替换：
+
+| 用途 / 组件 | 默认国内镜像源 | 覆盖环境变量 | 修改位置 | 常见备选源参考 |
+| :--- | :--- | :--- | :--- | :--- |
+| **GitHub 脚本/源码/Release 加速** | `https://gh-proxy.com`（备 `https://ghfast.top`） | `LLM_OPS_GH_PROXY` / `LLM_OPS_CN_GH_PROXY` | `scripts/install.sh` 顶部变量区 | `https://ghfast.top`、`https://ghproxy.net`、自建 Cloudflare Worker 代理 |
+| **Docker 公共镜像（Prom/Grafana/AM）** | `docker.m.daocloud.io/` | `LLM_OPS_DOCKER_REGISTRY_PREFIX` | `deploy/.env` 中 `DOCKER_REGISTRY_PREFIX`（支持 `deploy/docker-compose.yml`） | 优先配置 `/etc/docker/daemon.json` 镜像加速，或 `docker.1ms.run/`、云厂商容器镜像加速 |
+| **Docker 构建 Alpine 软件源** | `mirrors.aliyun.com` | `LLM_OPS_ALPINE_MIRROR` | `scripts/install.sh` 顶部 / `Dockerfile` 的 `ALPINE_MIRROR` | `mirrors.tuna.tsinghua.edu.cn`、`mirrors.ustc.edu.cn`、`dl-cdn.alpinelinux.org` |
+| **Go 工具链（Native 编译兜底）** | `https://mirrors.aliyun.com/golang` | `LLM_OPS_GO_MIRROR` | `scripts/install.sh` 顶部变量区 | `https://golang.google.cn/dl`、`https://go.dev/dl` |
+| **Prometheus 二进制（Native）** | 清华 TUNA `mirrors.tuna.tsinghua.edu.cn/github-release/prometheus/prometheus/LatestRelease/` | `LLM_OPS_PROM_MIRROR` | `scripts/install.sh` 顶部变量区 | 南大 `mirror.nju.edu.cn/github-release/prometheus/prometheus/LatestRelease/` |
+| **Alertmanager / Node Exporter（Native）** | 南大 `mirror.nju.edu.cn/github-release/prometheus/...` | `LLM_OPS_AM_MIRROR` / `LLM_OPS_NE_MIRROR` | `scripts/install.sh` 顶部变量区 | 搭配可用 `LLM_OPS_GH_PROXY` 代理 GitHub Release |
+| **Grafana 二进制（Native）** | 华为云 `mirrors.huaweicloud.com/grafana/` | `LLM_OPS_GRAFANA_MIRROR` | `scripts/install.sh` 顶部变量区 | 官方 `https://dl.grafana.com/oss/release/`、清华 APT 源 |
+
+#### 已安装后想更换 Docker 镜像源
+只需编辑 `/opt/llm-ops/deploy/.env` 中的 `DOCKER_REGISTRY_PREFIX=`（或直接配置系统 `/etc/docker/daemon.json` 的 `registry-mirrors` 并重启 Docker），然后重新启动即可：
+
+```bash
+vim /opt/llm-ops/deploy/.env   # 修改 DOCKER_REGISTRY_PREFIX=新加速前缀/
+llm-ops up
+```
+
+### 方式三：极端受限 / 内网环境的本地离线兜底
+
+- **Docker 模式**：先在有网环境克隆仓库并传到服务器，执行 `bash scripts/install.sh --build-local` 本地构建核心镜像（`llm-guard` 纯 Go 标准库、**零第三方依赖**，无需访问 `proxy.golang.org`）；
+- **Native 模式**：提前下载好 `llm-guard`、`prometheus`、`alertmanager`、`node_exporter` 放入 `/opt/llm-ops/runtime/bin/`（加 `chmod +x`），将 Grafana 解压到 `/opt/llm-ops/runtime/grafana/`，再运行 `bash /opt/llm-ops/scripts/install.sh --mode native`——脚本检测到已有二进制会自动**跳过下载直接启动**。
+
 安装完成后，终端会输出访问地址与默认账号密码：
 - **Grafana 专业大盘**：`http://<服务器IP>:3001`（默认账号 `admin`，密码 `llmops123`）
 - **Prometheus**：`http://<服务器IP>:9090`
