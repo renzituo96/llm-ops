@@ -170,12 +170,19 @@ func FormatAlertmanagerEvent(payload AlertmanagerPayload) Event {
 		severity = "warning"
 	}
 
+	isResolved := strings.EqualFold(payload.Status, "resolved")
 	statusLabel := "告警触发"
-	if payload.Status == "resolved" {
+	if isResolved {
 		statusLabel = "告警恢复"
 	}
 
+	commonTarget := payload.CommonLabels["target"]
+	if commonTarget == "" && payload.CommonLabels["gpu"] != "" {
+		commonTarget = "GPU-" + payload.CommonLabels["gpu"]
+	}
+
 	var lines []string
+	var firstDuration string
 	for i, a := range payload.Alerts {
 		if i >= 10 {
 			lines = append(lines, fmt.Sprintf("... 共 %d 条告警，已省略其余项", len(payload.Alerts)))
@@ -192,31 +199,75 @@ func FormatAlertmanagerEvent(payload AlertmanagerPayload) Event {
 		if target == "" {
 			target = a.Labels["instance"]
 		}
-		summary := a.Annotations["summary"]
-		desc := a.Annotations["description"]
+
+		alertResolved := isResolved || strings.EqualFold(a.Status, "resolved")
 		line := fmt.Sprintf("- **%s**", name)
 		if target != "" {
 			line += fmt.Sprintf(" [%s]", target)
 		}
-		if summary != "" {
-			line += ": " + summary
-		}
-		if desc != "" && desc != summary {
-			line += "\n  " + desc
+
+		if alertResolved {
+			durStr := ""
+			if !a.StartsAt.IsZero() && !a.EndsAt.IsZero() && a.EndsAt.After(a.StartsAt) {
+				durStr = formatChineseDuration(a.EndsAt.Sub(a.StartsAt))
+				if firstDuration == "" {
+					firstDuration = durStr
+				}
+			}
+			if durStr != "" {
+				line += fmt.Sprintf(": 已恢复正常（触发 %s → 恢复 %s，故障持续 %s）",
+					a.StartsAt.Local().Format("15:04:05"),
+					a.EndsAt.Local().Format("15:04:05"),
+					durStr,
+				)
+			} else {
+				line += ": 已恢复正常，告警条件已解除。"
+			}
+		} else {
+			summary := a.Annotations["summary"]
+			desc := a.Annotations["description"]
+			if summary != "" {
+				line += ": " + summary
+			}
+			if desc != "" && desc != summary {
+				line += "\n  " + desc
+			}
 		}
 		lines = append(lines, line)
 	}
 
-	summary := payload.CommonAnnotations["summary"]
-	if summary == "" {
-		summary = fmt.Sprintf("%s：%s（共 %d 条）", statusLabel, alertName, len(payload.Alerts))
+	var summary string
+	if isResolved {
+		if commonTarget != "" {
+			summary = fmt.Sprintf("目标 %s 已恢复正常（%s 已解除）", commonTarget, alertName)
+		} else {
+			summary = fmt.Sprintf("服务已恢复正常（%s 已解除，共 %d 条）", alertName, len(payload.Alerts))
+		}
+		if firstDuration != "" {
+			summary += fmt.Sprintf("，本次故障持续 %s", firstDuration)
+		}
+	} else {
+		summary = payload.CommonAnnotations["summary"]
+		if summary == "" {
+			summary = fmt.Sprintf("%s：%s（共 %d 条）", statusLabel, alertName, len(payload.Alerts))
+		}
+	}
+
+	titlePrefixIcon := "⚠️ "
+	switch severity {
+	case "critical":
+		titlePrefixIcon = "🔴 "
+	case "warning":
+		titlePrefixIcon = "🟠 "
+	case "resolved":
+		titlePrefixIcon = "✅ "
 	}
 
 	return Event{
-		Title:     fmt.Sprintf("[%s] %s", statusLabel, alertName),
+		Title:     fmt.Sprintf("%s[%s] %s", titlePrefixIcon, statusLabel, alertName),
 		Severity:  severity,
 		Status:    payload.Status,
-		Target:    payload.CommonLabels["target"],
+		Target:    commonTarget,
 		Summary:   summary,
 		Details:   strings.Join(lines, "\n"),
 		Labels:    payload.CommonLabels,
@@ -224,24 +275,102 @@ func FormatAlertmanagerEvent(payload AlertmanagerPayload) Event {
 	}
 }
 
+func formatChineseDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	if d < time.Second {
+		return "不足1秒"
+	}
+	hours := int(d.Hours())
+	mins := int(d.Minutes()) % 60
+	secs := int(d.Seconds()) % 60
+	switch {
+	case hours > 0:
+		return fmt.Sprintf("%d小时%d分%d秒", hours, mins, secs)
+	case mins > 0:
+		if secs == 0 {
+			return fmt.Sprintf("%d分钟", mins)
+		}
+		return fmt.Sprintf("%d分%d秒", mins, secs)
+	default:
+		return fmt.Sprintf("%d秒", secs)
+	}
+}
+
 func (d *Dispatcher) sendFeishu(ctx context.Context, ev Event) error {
 	headerColor := "blue"
+	stateText := "ℹ️ 通知"
 	switch strings.ToLower(ev.Severity) {
 	case "critical":
 		headerColor = "red"
+		stateText = "🔴 严重告警 (Critical)"
 	case "warning":
 		headerColor = "orange"
+		stateText = "🟠 预警 (Warning)"
 	case "resolved":
 		headerColor = "green"
+		stateText = "✅ 已恢复正常 (Resolved)"
 	}
 
-	md := fmt.Sprintf("**摘要**: %s\n**时间**: %s", ev.Summary, ev.Timestamp.Format("2006-01-02 15:04:05"))
+	fields := []any{
+		map[string]any{
+			"is_short": true,
+			"text": map[string]any{
+				"tag":     "lark_md",
+				"content": fmt.Sprintf("**当前状态**\n%s", stateText),
+			},
+		},
+		map[string]any{
+			"is_short": true,
+			"text": map[string]any{
+				"tag":     "lark_md",
+				"content": fmt.Sprintf("**通知时间**\n%s", ev.Timestamp.Format("2006-01-02 15:04:05")),
+			},
+		},
+	}
 	if ev.Target != "" {
-		md = fmt.Sprintf("**目标模型**: %s\n%s", ev.Target, md)
+		fields = append(fields, map[string]any{
+			"is_short": true,
+			"text": map[string]any{
+				"tag":     "lark_md",
+				"content": fmt.Sprintf("**目标对象**\n%s", ev.Target),
+			},
+		})
+	}
+
+	elements := []any{
+		map[string]any{
+			"tag":    "div",
+			"fields": fields,
+		},
+		map[string]any{
+			"tag": "hr",
+		},
+		map[string]any{
+			"tag": "div",
+			"text": map[string]any{
+				"tag":     "lark_md",
+				"content": fmt.Sprintf("**结论摘要**\n%s", ev.Summary),
+			},
+		},
 	}
 	if ev.Details != "" {
-		md += "\n\n**详情**:\n" + ev.Details
+		elements = append(elements, map[string]any{
+			"tag": "div",
+			"text": map[string]any{
+				"tag":     "lark_md",
+				"content": fmt.Sprintf("**明细记录**\n%s", ev.Details),
+			},
+		})
 	}
+	elements = append(elements, map[string]any{
+		"tag": "note",
+		"elements": []any{
+			map[string]any{
+				"tag":     "plain_text",
+				"content": "LLM-Ops 轻量大模型运维与防挂自愈平台",
+			},
+		},
+	})
 
 	body := map[string]any{
 		"msg_type": "interactive",
@@ -253,15 +382,7 @@ func (d *Dispatcher) sendFeishu(ctx context.Context, ev Event) error {
 					"content": ev.Title,
 				},
 			},
-			"elements": []any{
-				map[string]any{
-					"tag": "div",
-					"text": map[string]any{
-						"tag":     "lark_md",
-						"content": md,
-					},
-				},
-			},
+			"elements": elements,
 		},
 	}
 

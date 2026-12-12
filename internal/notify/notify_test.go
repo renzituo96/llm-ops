@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"llm-ops/internal/config"
 )
@@ -106,5 +108,43 @@ func TestDispatcher_DetectsFeishuProviderErrorCode(t *testing.T) {
 	res := d.Send(context.Background(), Event{Title: "test", Severity: "info", Status: "test", Summary: "hi"})
 	if res["feishu"] == "ok" {
 		t.Fatalf("expected non-zero Feishu JSON code to be reported as error, got ok")
+	}
+}
+
+func TestFormatAlertmanagerEvent_ResolvedDoesNotRepeatFiringWording(t *testing.T) {
+	start := time.Date(2026, 12, 12, 19, 54, 27, 0, time.UTC)
+	end := start.Add(45 * time.Second)
+	ev := FormatAlertmanagerEvent(AlertmanagerPayload{
+		Status: "resolved",
+		CommonLabels: map[string]string{
+			"alertname": "LLMServiceDown",
+			"severity":  "critical",
+			"target":    "vllm-prod",
+		},
+		CommonAnnotations: map[string]string{
+			"summary":     "大模型服务宕机：vllm-prod",
+			"description": "目标模型 L1 健康检查持续 30 秒不可用，请检查进程或自动自愈状态。",
+		},
+		Alerts: []AlertmanagerAlert{
+			{
+				Status:   "resolved",
+				StartsAt: start,
+				EndsAt:   end,
+				Labels:   map[string]string{"alertname": "LLMServiceDown", "target": "vllm-prod"},
+				Annotations: map[string]string{
+					"summary":     "大模型服务宕机：vllm-prod",
+					"description": "目标模型 L1 健康检查持续 30 秒不可用，请检查进程或自动自愈状态。",
+				},
+			},
+		},
+	})
+	if ev.Severity != "resolved" {
+		t.Fatalf("expected severity resolved, got %q", ev.Severity)
+	}
+	if !strings.Contains(ev.Summary, "已恢复正常") || !strings.Contains(ev.Summary, "45秒") {
+		t.Fatalf("expected resolved summary with duration, got %q", ev.Summary)
+	}
+	if strings.Contains(ev.Summary, "宕机") || strings.Contains(ev.Details, "宕机") || strings.Contains(ev.Details, "不可用") {
+		t.Fatalf("resolved alert must NOT repeat firing failure wording: summary=%q details=%q", ev.Summary, ev.Details)
 	}
 }
