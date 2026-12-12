@@ -29,25 +29,31 @@
 
 ## 快速开始（一键命令部署）
 
-### 方式一：远程一键安装（推荐，全环境自动适配 Docker / 无 Docker Native 模式）
+> 全环境自动识别：**有 Docker 自动走非特权容器模式，无 Docker（如裸机/云端算力容器）自动走 Native 单目录模式**；请根据服务器网络位置选择对应命令：
+
+### 🌍 海外服务器 / 国际网络（直连 GitHub & 官方源）
 
 ```bash
 curl -sSL https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash
 ```
 
-> 如果你的服务器处于国内受限网络直连 GitHub 较慢，也可以通过加速代理一键拉取：
-> ```bash
-> curl -sSL https://gh-proxy.com/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash
-> ```
+### 🇨🇳 国内服务器 / 阿里云 / 腾讯云 / 算力云（全程国内高速镜像加速）
+
+```bash
+curl -sSL https://gh-proxy.com/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash -s -- --cn
+```
+
+> `--cn` 会自动跳过缓慢的海外直连，优先走 **清华 TUNA + 南京大学 NJU + 华为云 + 阿里云 + DaoCloud** 全链路高速镜像，裸机/容器通常 30–60 秒即可完成全部安装。
 
 如果你的大模型修改了默认端口（例如 vLLM 跑在 `18000`、Ollama 跑在 `21434`），安装脚本会自动通过 Docker / 宿主机 `/proc` 进程发现；也可以在安装时直接显式传入端口或远程地址：
 
 ```bash
+# 海外示例（国内请换用上面 gh-proxy.com 链接并在末尾加上 --cn）
 curl -sSL https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh \
   | bash -s -- --ports 18000,21434 --targets http://10.0.0.12:31000
 ```
 
-### 方式二：克隆仓库本地启动
+### 本地克隆启动
 
 ```bash
 git clone https://github.com/renzituo96/llm-ops.git

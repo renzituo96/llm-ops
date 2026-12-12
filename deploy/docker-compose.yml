@@ -32,7 +32,7 @@ services:
       - llm-ops-net
 
   prometheus:
-    image: prom/prometheus:v2.55.1
+    image: ${DOCKER_REGISTRY_PREFIX:-}prom/prometheus:v2.55.1
     container_name: llm-ops-prometheus
     restart: unless-stopped
     command:
@@ -59,7 +59,7 @@ services:
       - llm-ops-net
 
   alertmanager:
-    image: prom/alertmanager:v0.27.0
+    image: ${DOCKER_REGISTRY_PREFIX:-}prom/alertmanager:v0.27.0
     container_name: llm-ops-alertmanager
     restart: unless-stopped
     command:
@@ -79,7 +79,7 @@ services:
       - llm-ops-net
 
   grafana:
-    image: grafana/grafana-oss:11.3.0
+    image: ${DOCKER_REGISTRY_PREFIX:-}grafana/grafana-oss:11.3.0
     container_name: llm-ops-grafana
     restart: unless-stopped
     ports:
@@ -106,7 +106,7 @@ services:
       - llm-ops-net
 
   node-exporter:
-    image: prom/node-exporter:v1.8.2
+    image: ${DOCKER_REGISTRY_PREFIX:-}prom/node-exporter:v1.8.2
     container_name: llm-ops-node-exporter
     restart: unless-stopped
     command:
