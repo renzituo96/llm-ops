@@ -18,6 +18,7 @@ LLM_OPS_DIR="${LLM_OPS_DIR:-}"
 LLM_OPS_IMAGE="${LLM_OPS_IMAGE:-}"
 LLM_OPS_MODE="${LLM_OPS_MODE:-auto}"       # auto | docker | native
 LLM_OPS_MIRROR="${LLM_OPS_MIRROR:-auto}"   # auto | global | cn
+LLM_OPS_PUBLIC_HOST="${LLM_OPS_PUBLIC_HOST:-}" # 可选：手动指定展示用的公网 IP 或域名
 
 # ==============================================================================
 # 可自定义的加速镜像源（若某个国内加速源失效，可通过环境变量覆盖或直接修改此处）
@@ -85,6 +86,7 @@ LLM-Ops 全环境通用一键安装脚本
   --prometheus-port <port>    Prometheus 端口（默认: 9090）
   --alertmanager-port <port>  Alertmanager 端口（默认: 9093）
   --grafana-password <pwd>    Grafana 初始密码（默认: llmops123）
+  --public-host <ip|domain>   手动指定部署摘要展示的公网 IP 或域名（默认自动探测公网 IPv4）
   --build-local               本地构建 llm-guard（Docker 或 Native 均适用）
   --dcgm                      Docker 模式下开启 NVIDIA 官方 DCGM Exporter
   --enable-systemd-heal       Docker 模式下开启宿主机 Systemd 自愈权限
@@ -109,6 +111,7 @@ while [[ $# -gt 0 ]]; do
     --prometheus-port)       PROMETHEUS_PORT="$2"; shift 2 ;;
     --alertmanager-port)     ALERTMANAGER_PORT="$2"; shift 2 ;;
     --grafana-password)      GRAFANA_ADMIN_PASSWORD="$2"; shift 2 ;;
+    --public-host)           LLM_OPS_PUBLIC_HOST="$2"; shift 2 ;;
     --build-local)           BUILD_LOCAL=true; shift ;;
     --dcgm)                  ENABLE_DCGM=true; shift ;;
     --enable-systemd-heal)   ENABLE_SYSTEMD_HEAL=true; shift ;;
@@ -1109,22 +1112,113 @@ EOF
   fi
 }
 
-print_summary() {
-  local host_ip="127.0.0.1"
+is_public_ipv4() {
+  local ip="$1"
+  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  local o1 o2 o3 o4
+  IFS='.' read -r o1 o2 o3 o4 <<< "$ip"
+  (( 10#$o1 <= 255 && 10#$o2 <= 255 && 10#$o3 <= 255 && 10#$o4 <= 255 )) || return 1
+  # Reject loopback, RFC1918 private, link-local, CGNAT, multicast & reserved ranges
+  (( 10#$o1 == 0 || 10#$o1 == 10 || 10#$o1 == 127 || 10#$o1 >= 224 )) && return 1
+  (( 10#$o1 == 169 && 10#$o2 == 254 )) && return 1
+  (( 10#$o1 == 172 && 10#$o2 >= 16 && 10#$o2 <= 31 )) && return 1
+  (( 10#$o1 == 192 && 10#$o2 == 168 )) && return 1
+  (( 10#$o1 == 100 && 10#$o2 >= 64 && 10#$o2 <= 127 )) && return 1
+  return 0
+}
+
+detect_public_ip() {
+  if [[ -n "$LLM_OPS_PUBLIC_HOST" ]]; then
+    local cleaned="${LLM_OPS_PUBLIC_HOST#http://}"
+    cleaned="${cleaned#https://}"
+    echo "${cleaned%%/*}"
+    return 0
+  fi
+
+  # 1. Fast check if the server NIC itself already holds a public IPv4 (0ms)
   if command -v hostname >/dev/null 2>&1; then
-    host_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")"
-    [[ -z "$host_ip" ]] && host_ip="127.0.0.1"
+    local nic_ip=""
+    for nic_ip in $(hostname -I 2>/dev/null || true); do
+      if is_public_ipv4 "$nic_ip"; then
+        echo "$nic_ip"
+        return 0
+      fi
+    done
+  fi
+
+  # 2. Fast IPv4 echo services (China / Global dual order, 2s connect / 3s max)
+  if command -v curl >/dev/null 2>&1; then
+    local ip_urls=()
+    if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
+      ip_urls=(
+        "https://myip.ipip.net/s"
+        "https://api.ipify.org"
+        "https://ipv4.icanhazip.com"
+        "https://ifconfig.me/ip"
+      )
+    else
+      ip_urls=(
+        "https://api.ipify.org"
+        "https://ipv4.icanhazip.com"
+        "https://ifconfig.me/ip"
+        "https://myip.ipip.net/s"
+      )
+    fi
+    local u="" cand=""
+    for u in "${ip_urls[@]}"; do
+      cand="$(curl -4 -fsSL --connect-timeout 2 --max-time 3 "$u" 2>/dev/null | tr -d '[:space:]' || true)"
+      if is_public_ipv4 "$cand"; then
+        echo "$cand"
+        return 0
+      fi
+    done
+
+    # 3. Cloud VM metadata fallback (Alibaba Cloud / Tencent Cloud / AWS EC2)
+    for u in \
+      "http://100.100.100.200/latest/meta-data/eipv4" \
+      "http://metadata.tencentyun.com/latest/meta-data/public-ipv4" \
+      "http://169.254.169.254/latest/meta-data/public-ipv4"; do
+      cand="$(curl --noproxy '*' -fsSL --connect-timeout 1 --max-time 1 "$u" 2>/dev/null | tr -d '[:space:]' || true)"
+      if is_public_ipv4 "$cand"; then
+        echo "$cand"
+        return 0
+      fi
+    done
+  fi
+
+  return 1
+}
+
+print_summary() {
+  local display_host=""
+  local is_public=false
+  if display_host="$(detect_public_ip)" && [[ -n "$display_host" ]]; then
+    is_public=true
+  else
+    display_host="127.0.0.1"
+    if command -v hostname >/dev/null 2>&1; then
+      display_host="$(hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")"
+      [[ -z "$display_host" ]] && display_host="127.0.0.1"
+    fi
+  fi
+
+  local host_hint=""
+  if [[ "$is_public" == "true" ]]; then
+    host_hint="  (如外网打不开，请检查云服务器安全组/防火墙是否放行对应端口)"
+  else
+    host_hint="  (未检测到公网 IP，当前展示内网地址，请通过公网 IP 或 SSH 隧道访问)"
   fi
 
   echo ""
   echo -e "${GREEN}======================================================================${NC}"
   echo -e "${GREEN}  LLM-Ops 轻量化大模型运维平台部署成功！ (模式: ${LLM_OPS_MODE})${NC}"
   echo -e "${GREEN}======================================================================${NC}"
-  echo -e "  Grafana 专业大盘  : ${CYAN}http://${host_ip}:${GRAFANA_PORT}${NC}  (云服务器请替换为公网 IP 或 SSH 隧道)"
+  echo -e "  Grafana 专业大盘  : ${CYAN}http://${display_host}:${GRAFANA_PORT}${NC}"
   echo -e "    默认账号 / 密码 : ${YELLOW}admin / ${GRAFANA_ADMIN_PASSWORD}${NC}"
-  echo -e "  Prometheus 面板   : ${CYAN}http://${host_ip}:${PROMETHEUS_PORT}${NC}"
-  echo -e "  Alertmanager 告警 : ${CYAN}http://${host_ip}:${ALERTMANAGER_PORT}${NC}"
-  echo -e "  llm-guard 状态接口: ${CYAN}http://${host_ip}:${LLM_GUARD_PORT}/api/v1/status${NC}"
+  echo -e "  Prometheus 面板   : ${CYAN}http://${display_host}:${PROMETHEUS_PORT}${NC}"
+  echo -e "  Alertmanager 告警 : ${CYAN}http://${display_host}:${ALERTMANAGER_PORT}${NC}"
+  echo -e "  llm-guard 状态接口: ${CYAN}http://${display_host}:${LLM_GUARD_PORT}/api/v1/status${NC}"
+  echo -e "${YELLOW}${host_hint}${NC}"
   echo ""
   echo -e "  配置文件路径      : ${LLM_OPS_DIR}/config.yaml"
   echo -e "  故障快照目录      : ${LLM_OPS_DIR}/incidents/"

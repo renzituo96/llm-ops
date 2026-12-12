@@ -70,6 +70,20 @@ LLM-Ops 轻量化大模型运维平台 CLI (当前模式: ${LLM_OPS_MODE})
 EOF
 }
 
+detect_public_ip_quick() {
+  local cand=""
+  if command -v curl >/dev/null 2>&1; then
+    for u in "https://myip.ipip.net/s" "https://api.ipify.org" "https://ipv4.icanhazip.com" "https://ifconfig.me/ip"; do
+      cand="$(curl -4 -fsSL --connect-timeout 2 --max-time 3 "$u" 2>/dev/null | tr -d '[:space:]' || true)"
+      if [[ "$cand" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] && [[ ! "$cand" =~ ^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|100\.(6[4-9]|[7-9][0-9]|1[0-1][0-9]|12[0-7])\.|169\.254\.) ]]; then
+        echo "$cand"
+        return 0
+      fi
+    done
+  fi
+  echo "127.0.0.1"
+}
+
 cmd_up() {
   if [[ "$LLM_OPS_MODE" == "native" ]]; then
     LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" start
@@ -78,7 +92,9 @@ cmd_up() {
     [[ "${1:-}" == "--dcgm" ]] && extra+=("--profile" "dcgm")
     compose_cmd "${extra[@]}" up -d --remove-orphans
   fi
-  ok "LLM-Ops 已启动 (Grafana: http://127.0.0.1:${GRAFANA_PORT})"
+  local pub_ip
+  pub_ip="$(detect_public_ip_quick)"
+  ok "LLM-Ops 已启动 (Grafana: http://${pub_ip}:${GRAFANA_PORT} | Prometheus: http://${pub_ip}:${PROMETHEUS_PORT} | Alertmanager: http://${pub_ip}:${ALERTMANAGER_PORT})"
 }
 
 cmd_down() {
