@@ -1,7 +1,9 @@
 # syntax=docker/dockerfile:1
 
+ARG DOCKER_REGISTRY_PREFIX=""
+
 # Stage 1: Build static zero-dependency Go binary (~8MB)
-FROM golang:1.22-alpine AS builder
+FROM ${DOCKER_REGISTRY_PREFIX}golang:1.22-alpine AS builder
 
 ARG VERSION=dev
 WORKDIR /src
@@ -17,7 +19,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     ./cmd/llm-guard
 
 # Stage 2: Ultra-slim runtime image (~16MB total, 0 GPU VRAM footprint)
-FROM alpine:3.20
+FROM ${DOCKER_REGISTRY_PREFIX}alpine:3.20
 
 ARG ALPINE_MIRROR=""
 RUN if [ -n "${ALPINE_MIRROR}" ]; then \

@@ -142,6 +142,30 @@ is_running() {
   return 1
 }
 
+launch_bg() {
+  local log_file="$1"
+  local pid_file="$2"
+  shift 2
+  (
+    # Close any inherited file descriptors > 2 so curl|bash / SSH / Web IDE terminals never hang
+    if [[ -d /proc/self/fd ]]; then
+      local fd_path fd
+      for fd_path in /proc/self/fd/*; do
+        fd="${fd_path##*/}"
+        if [[ "$fd" =~ ^[0-9]+$ ]] && (( fd > 2 )); then
+          eval "exec ${fd}>&-" 2>/dev/null || true
+        fi
+      done
+    else
+      exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&- 2>/dev/null || true
+    fi
+    exec nohup "$@" >>"$log_file" 2>&1 </dev/null
+  ) &
+  local pid=$!
+  disown "$pid" 2>/dev/null || true
+  echo "$pid" > "$pid_file"
+}
+
 start_one() {
   local svc="$1"
   if is_running "$svc"; then
@@ -152,12 +176,12 @@ start_one() {
 
   case "$svc" in
     llm-guard)
-      TZ="$TZ" nohup "${BIN_DIR}/llm-guard" serve -config "$CONFIG_FILE" \
-        >>"$log_file" 2>&1 </dev/null &
-      echo $! > "$pid_file"
+      launch_bg "$log_file" "$pid_file" \
+        env TZ="$TZ" "${BIN_DIR}/llm-guard" serve -config "$CONFIG_FILE"
       ;;
     node-exporter)
-      TZ="$TZ" nohup "${BIN_DIR}/node_exporter" \
+      launch_bg "$log_file" "$pid_file" \
+        env TZ="$TZ" "${BIN_DIR}/node_exporter" \
         --web.listen-address="127.0.0.1:${NODE_EXPORTER_PORT}" \
         --collector.disable-defaults \
         --collector.cpu \
@@ -168,49 +192,44 @@ start_one() {
         --collector.diskstats \
         --collector.netdev \
         --collector.vmstat \
-        --collector.uname \
-        >>"$log_file" 2>&1 </dev/null &
-      echo $! > "$pid_file"
+        --collector.uname
       ;;
     alertmanager)
-      TZ="$TZ" nohup "${BIN_DIR}/alertmanager" \
+      launch_bg "$log_file" "$pid_file" \
+        env TZ="$TZ" "${BIN_DIR}/alertmanager" \
         --config.file="${CONF_DIR}/alertmanager.yml" \
         --storage.path="${DATA_DIR}/alertmanager" \
         --data.retention=72h \
         --web.listen-address="0.0.0.0:${ALERTMANAGER_PORT}" \
-        --cluster.listen-address="" \
-        >>"$log_file" 2>&1 </dev/null &
-      echo $! > "$pid_file"
+        --cluster.listen-address=""
       ;;
     prometheus)
-      TZ="$TZ" nohup "${BIN_DIR}/prometheus" \
+      launch_bg "$log_file" "$pid_file" \
+        env TZ="$TZ" "${BIN_DIR}/prometheus" \
         --config.file="${CONF_DIR}/prometheus.yml" \
         --storage.tsdb.path="${DATA_DIR}/prometheus" \
         --storage.tsdb.retention.time="${PROMETHEUS_RETENTION_TIME}" \
         --storage.tsdb.retention.size="${PROMETHEUS_RETENTION_SIZE}" \
         --web.listen-address="0.0.0.0:${PROMETHEUS_PORT}" \
-        --web.enable-lifecycle \
-        >>"$log_file" 2>&1 </dev/null &
-      echo $! > "$pid_file"
+        --web.enable-lifecycle
       ;;
     grafana)
-      TZ="$TZ" \
-      GF_SERVER_HTTP_PORT="$GRAFANA_PORT" \
-      GF_PATHS_DATA="${DATA_DIR}/grafana" \
-      GF_PATHS_LOGS="${RUN_DIR}/grafana-internal" \
-      GF_PATHS_PLUGINS="${DATA_DIR}/grafana/plugins" \
-      GF_PATHS_PROVISIONING="${CONF_DIR}/grafana/provisioning" \
-      GF_SECURITY_ADMIN_USER="$GRAFANA_ADMIN_USER" \
-      GF_SECURITY_ADMIN_PASSWORD="$GRAFANA_ADMIN_PASSWORD" \
-      GF_USERS_ALLOW_SIGN_UP=false \
-      GF_ANALYTICS_REPORTING_ENABLED=false \
-      GF_ANALYTICS_CHECK_FOR_UPDATES=false \
-      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
-      GF_NEWS_NEWS_FEED_ENABLED=false \
-      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH="${LLM_OPS_HOME}/deploy/grafana/dashboards/llm-stability.json" \
-      nohup "${GRAFANA_HOME}/bin/grafana" server --homepath="$GRAFANA_HOME" \
-        >>"$log_file" 2>&1 </dev/null &
-      echo $! > "$pid_file"
+      launch_bg "$log_file" "$pid_file" \
+        env TZ="$TZ" \
+        GF_SERVER_HTTP_PORT="$GRAFANA_PORT" \
+        GF_PATHS_DATA="${DATA_DIR}/grafana" \
+        GF_PATHS_LOGS="${RUN_DIR}/grafana-internal" \
+        GF_PATHS_PLUGINS="${DATA_DIR}/grafana/plugins" \
+        GF_PATHS_PROVISIONING="${CONF_DIR}/grafana/provisioning" \
+        GF_SECURITY_ADMIN_USER="$GRAFANA_ADMIN_USER" \
+        GF_SECURITY_ADMIN_PASSWORD="$GRAFANA_ADMIN_PASSWORD" \
+        GF_USERS_ALLOW_SIGN_UP=false \
+        GF_ANALYTICS_REPORTING_ENABLED=false \
+        GF_ANALYTICS_CHECK_FOR_UPDATES=false \
+        GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false \
+        GF_NEWS_NEWS_FEED_ENABLED=false \
+        GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH="${LLM_OPS_HOME}/deploy/grafana/dashboards/llm-stability.json" \
+        "${GRAFANA_HOME}/bin/grafana" server --homepath="$GRAFANA_HOME"
       ;;
     *)
       echo "Unknown service: $svc" >&2

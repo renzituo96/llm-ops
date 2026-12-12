@@ -31,25 +31,27 @@
 
 > 全环境自动识别：**有 Docker 自动走非特权容器模式，无 Docker（如裸机/云端算力容器）自动走 Native 单目录模式**；请根据服务器网络位置选择对应命令：
 
-### 🌍 海外服务器 / 国际网络（直连 GitHub & 官方源）
+### 🌍 海外服务器 / 国际网络（直连 GitHub & 官方源，若不通自动切国内高速源）
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash
+curl -fSL --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash
 ```
 
-### 🇨🇳 国内服务器 / 阿里云 / 腾讯云 / 算力云（全程国内高速镜像加速）
+### 🇨🇳 国内服务器 / 阿里云 / 腾讯云 / Cloud Studio / 算力云（全程国内高速镜像加速）
 
 ```bash
-curl -sSL https://gh-proxy.com/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash -s -- --cn
+curl -fSL --connect-timeout 10 --max-time 30 https://gh-proxy.com/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash -s -- --cn
 ```
 
-> `--cn` 会自动跳过缓慢的海外直连，优先走 **清华 TUNA + 南京大学 NJU + 华为云 + 阿里云 + DaoCloud** 全链路高速镜像，裸机/容器通常 30–60 秒即可完成全部安装。
+> - **默认安装到当前目录 `./llm-ops`**（防止容器内 `/opt` 等目录不存在或无权限，亦可通过 `--dir /opt/llm-ops` 自定义目录）；
+> - `--cn` 会跳过缓慢的海外直连，优先走 **清华 TUNA / 北外 BFSU / 南京大学 NJU / 华为云 / 阿里云 / DaoCloud** 全链路高速镜像，且内置多站容灾、低速自动切换与交互超时防卡死保护；
+> - 即使执行了海外命令，如果检测到直连 GitHub 受限，脚本也会在 3 秒后**自动切换为国内高速镜像模式**。
 
 如果你的大模型修改了默认端口（例如 vLLM 跑在 `18000`、Ollama 跑在 `21434`），安装脚本会自动通过 Docker / 宿主机 `/proc` 进程发现；也可以在安装时直接显式传入端口或远程地址：
 
 ```bash
 # 海外示例（国内请换用上面 gh-proxy.com 链接并在末尾加上 --cn）
-curl -sSL https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh \
+curl -fSL --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh \
   | bash -s -- --ports 18000,21434 --targets http://10.0.0.12:31000
 ```
 
@@ -72,20 +74,20 @@ bash scripts/install.sh --build-local
 所有加速源均已在 [`scripts/install.sh`](scripts/install.sh) 中开放环境变量覆盖，直接把新源拼在命令前即可生效：
 
 ```bash
-# 示例 1：gh-proxy.com 失效时，替换为其他可用的 GitHub 加速站（例如 ghfast.top 或你自建的代理）
+# 示例 1：gh-proxy.com 失效时，替换为其他可用的 GitHub 加速站（例如 ghfast.top / gh-proxy.org 或你自建的代理）
 LLM_OPS_GH_PROXY="https://ghfast.top" \
-  curl -sSL https://ghfast.top/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh \
+  curl -fSL --connect-timeout 10 --max-time 30 https://ghfast.top/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh \
   | LLM_OPS_GH_PROXY="https://ghfast.top" bash -s -- --cn
 
 # 示例 2：Docker 公共镜像源失效时，替换为自定义 Docker 镜像前缀（注意末尾带 /）
 LLM_OPS_DOCKER_REGISTRY_PREFIX="docker.1ms.run/" \
-  bash /opt/llm-ops/scripts/install.sh --cn
+  bash ./llm-ops/scripts/install.sh --cn
 
 # 示例 3：按需替换单个组件镜像（如 Alpine / Go / Prometheus / Grafana）
 LLM_OPS_ALPINE_MIRROR="mirrors.tuna.tsinghua.edu.cn" \
 LLM_OPS_GO_MIRROR="https://golang.google.cn/dl" \
 LLM_OPS_GRAFANA_MIRROR="https://dl.grafana.com/oss/release/" \
-  bash /opt/llm-ops/scripts/install.sh --cn
+  bash ./llm-ops/scripts/install.sh --cn
 ```
 
 > **提示**：替换前可先用 `curl -I -L --connect-timeout 5 <镜像URL>` 检查是否返回 `200`/`302`，确认测活通过再执行安装。
@@ -96,26 +98,26 @@ LLM_OPS_GRAFANA_MIRROR="https://dl.grafana.com/oss/release/" \
 
 | 用途 / 组件 | 默认国内镜像源 | 覆盖环境变量 | 修改位置 | 常见备选源参考 |
 | :--- | :--- | :--- | :--- | :--- |
-| **GitHub 脚本/源码/Release 加速** | `https://gh-proxy.com`（备 `https://ghfast.top`） | `LLM_OPS_GH_PROXY` / `LLM_OPS_CN_GH_PROXY` | `scripts/install.sh` 顶部变量区 | `https://ghfast.top`、`https://ghproxy.net`、自建 Cloudflare Worker 代理 |
-| **Docker 公共镜像（Prom/Grafana/AM）** | `docker.m.daocloud.io/` | `LLM_OPS_DOCKER_REGISTRY_PREFIX` | `deploy/.env` 中 `DOCKER_REGISTRY_PREFIX`（支持 `deploy/docker-compose.yml`） | 优先配置 `/etc/docker/daemon.json` 镜像加速，或 `docker.1ms.run/`、云厂商容器镜像加速 |
+| **GitHub 脚本/源码/Release 加速** | `https://gh-proxy.com`（备 `https://ghfast.top`、`https://gh-proxy.org`） | `LLM_OPS_GH_PROXY` / `LLM_OPS_CN_GH_PROXY` | `scripts/install.sh` 顶部变量区 | `https://ghfast.top`、`https://gh-proxy.org`、自建 Cloudflare Worker 代理 |
+| **Docker 公共镜像（Prom/Grafana/AM/构建基础镜像）** | `docker.m.daocloud.io/` | `LLM_OPS_DOCKER_REGISTRY_PREFIX` | `deploy/.env` 中 `DOCKER_REGISTRY_PREFIX` / `Dockerfile` | 优先配置 `/etc/docker/daemon.json` 镜像加速，或 `docker.1ms.run/`、云厂商容器镜像加速 |
 | **Docker 构建 Alpine 软件源** | `mirrors.aliyun.com` | `LLM_OPS_ALPINE_MIRROR` | `scripts/install.sh` 顶部 / `Dockerfile` 的 `ALPINE_MIRROR` | `mirrors.tuna.tsinghua.edu.cn`、`mirrors.ustc.edu.cn`、`dl-cdn.alpinelinux.org` |
 | **Go 工具链（Native 编译兜底）** | `https://mirrors.aliyun.com/golang` | `LLM_OPS_GO_MIRROR` | `scripts/install.sh` 顶部变量区 | `https://golang.google.cn/dl`、`https://go.dev/dl` |
-| **Prometheus 二进制（Native）** | 清华 TUNA `mirrors.tuna.tsinghua.edu.cn/github-release/prometheus/prometheus/LatestRelease/` | `LLM_OPS_PROM_MIRROR` | `scripts/install.sh` 顶部变量区 | 南大 `mirror.nju.edu.cn/github-release/prometheus/prometheus/LatestRelease/` |
-| **Alertmanager / Node Exporter（Native）** | 南大 `mirror.nju.edu.cn/github-release/prometheus/...` | `LLM_OPS_AM_MIRROR` / `LLM_OPS_NE_MIRROR` | `scripts/install.sh` 顶部变量区 | 搭配可用 `LLM_OPS_GH_PROXY` 代理 GitHub Release |
+| **Prometheus 二进制（Native）** | 清华 TUNA（备 北外 BFSU、南大 NJU） | `LLM_OPS_PROM_MIRROR` / `LLM_OPS_PROM_MIRROR_BACKUP` | `scripts/install.sh` 顶部变量区 | `mirrors.bfsu.edu.cn`、`mirror.nju.edu.cn` |
+| **Alertmanager / Node Exporter（Native）** | 南大 NJU（备 3 路 GitHub 加速与低速兜底） | `LLM_OPS_AM_MIRROR` / `LLM_OPS_NE_MIRROR` | `scripts/install.sh` 顶部变量区 | 搭配可用 `LLM_OPS_GH_PROXY` 代理 GitHub Release |
 | **Grafana 二进制（Native）** | 华为云 `mirrors.huaweicloud.com/grafana/` | `LLM_OPS_GRAFANA_MIRROR` | `scripts/install.sh` 顶部变量区 | 官方 `https://dl.grafana.com/oss/release/`、清华 APT 源 |
 
 #### 已安装后想更换 Docker 镜像源
-只需编辑 `/opt/llm-ops/deploy/.env` 中的 `DOCKER_REGISTRY_PREFIX=`（或直接配置系统 `/etc/docker/daemon.json` 的 `registry-mirrors` 并重启 Docker），然后重新启动即可：
+只需编辑 `./llm-ops/deploy/.env` 中的 `DOCKER_REGISTRY_PREFIX=`（或直接配置系统 `/etc/docker/daemon.json` 的 `registry-mirrors` 并重启 Docker），然后重新启动即可：
 
 ```bash
-vim /opt/llm-ops/deploy/.env   # 修改 DOCKER_REGISTRY_PREFIX=新加速前缀/
+vim ./llm-ops/deploy/.env   # 修改 DOCKER_REGISTRY_PREFIX=新加速前缀/
 llm-ops up
 ```
 
 ### 方式三：极端受限 / 内网环境的本地离线兜底
 
 - **Docker 模式**：先在有网环境克隆仓库并传到服务器，执行 `bash scripts/install.sh --build-local` 本地构建核心镜像（`llm-guard` 纯 Go 标准库、**零第三方依赖**，无需访问 `proxy.golang.org`）；
-- **Native 模式**：提前下载好 `llm-guard`、`prometheus`、`alertmanager`、`node_exporter` 放入 `/opt/llm-ops/runtime/bin/`（加 `chmod +x`），将 Grafana 解压到 `/opt/llm-ops/runtime/grafana/`，再运行 `bash /opt/llm-ops/scripts/install.sh --mode native`——脚本检测到已有二进制会自动**跳过下载直接启动**。
+- **Native 模式**：提前下载好 `llm-guard`、`prometheus`、`alertmanager`、`node_exporter` 放入 `./llm-ops/runtime/bin/`（加 `chmod +x`），将 Grafana 解压到 `./llm-ops/runtime/grafana/`，再运行 `bash ./llm-ops/scripts/install.sh --mode native`——脚本检测到已有二进制会自动**跳过下载直接启动**。
 
 安装完成后，终端会输出访问地址与默认账号密码：
 - **Grafana 专业大盘**：`http://<服务器IP>:3001`（默认账号 `admin`，密码 `llmops123`）

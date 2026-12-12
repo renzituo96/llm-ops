@@ -8,8 +8,8 @@ set -euo pipefail
 #   2. Native 模式（无 Docker / 无 Systemd 的云端 GPU 租赁容器，如 AutoDL/RunPod/AMD Cloud）
 #
 # 用法:
-#   海外服务器: curl -sSL https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash
-#   国内服务器: curl -sSL https://gh-proxy.com/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash -s -- --cn
+#   海外服务器: curl -fSL --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash
+#   国内服务器: curl -fSL --connect-timeout 10 --max-time 30 https://gh-proxy.com/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash -s -- --cn
 # ==============================================================================
 
 LLM_OPS_REPO="${LLM_OPS_REPO:-renzituo96/llm-ops}"
@@ -17,18 +17,20 @@ LLM_OPS_BRANCH="${LLM_OPS_BRANCH:-main}"
 LLM_OPS_DIR="${LLM_OPS_DIR:-}"
 LLM_OPS_IMAGE="${LLM_OPS_IMAGE:-}"
 LLM_OPS_MODE="${LLM_OPS_MODE:-auto}"       # auto | docker | native
-LLM_OPS_MIRROR="${LLM_OPS_MIRROR:-global}" # global | cn
+LLM_OPS_MIRROR="${LLM_OPS_MIRROR:-auto}"   # auto | global | cn
 
 # ==============================================================================
 # 可自定义的加速镜像源（若某个国内加速源失效，可通过环境变量覆盖或直接修改此处）
 # ==============================================================================
-LLM_OPS_GH_PROXY="${LLM_OPS_GH_PROXY:-}"                                 # 自定义 GitHub 加速前缀（非空时全局生效）
-LLM_OPS_CN_GH_PROXY="${LLM_OPS_CN_GH_PROXY:-https://gh-proxy.com}"       # 国内模式首选 GitHub 加速站
-LLM_OPS_CN_GH_PROXY_BACKUP="${LLM_OPS_CN_GH_PROXY_BACKUP:-https://ghfast.top}" # 备用 GitHub 加速站
-LLM_OPS_DOCKER_REGISTRY_PREFIX="${LLM_OPS_DOCKER_REGISTRY_PREFIX:-}"     # Docker Hub 公共镜像前缀（如 docker.m.daocloud.io/）
-LLM_OPS_ALPINE_MIRROR="${LLM_OPS_ALPINE_MIRROR:-mirrors.aliyun.com}"     # Docker 构建 Alpine 软件源
-LLM_OPS_GO_MIRROR="${LLM_OPS_GO_MIRROR:-https://mirrors.aliyun.com/golang}" # Go 工具链下载镜像
+LLM_OPS_GH_PROXY="${LLM_OPS_GH_PROXY:-}"                                       # 自定义 GitHub 加速前缀（非空时全局生效）
+LLM_OPS_CN_GH_PROXY="${LLM_OPS_CN_GH_PROXY:-https://gh-proxy.com}"             # 国内模式首选 GitHub 加速站
+LLM_OPS_CN_GH_PROXY_BACKUP="${LLM_OPS_CN_GH_PROXY_BACKUP:-https://ghfast.top}" # 备用 GitHub 加速站 1
+LLM_OPS_CN_GH_PROXY_BACKUP2="${LLM_OPS_CN_GH_PROXY_BACKUP2:-https://gh-proxy.org}" # 备用 GitHub 加速站 2
+LLM_OPS_DOCKER_REGISTRY_PREFIX="${LLM_OPS_DOCKER_REGISTRY_PREFIX:-}"           # Docker Hub 公共镜像前缀（如 docker.m.daocloud.io/）
+LLM_OPS_ALPINE_MIRROR="${LLM_OPS_ALPINE_MIRROR:-mirrors.aliyun.com}"           # Docker 构建 Alpine 软件源
+LLM_OPS_GO_MIRROR="${LLM_OPS_GO_MIRROR:-https://mirrors.aliyun.com/golang}"    # Go 工具链下载镜像
 LLM_OPS_PROM_MIRROR="${LLM_OPS_PROM_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/github-release/prometheus/prometheus/LatestRelease/}"
+LLM_OPS_PROM_MIRROR_BACKUP="${LLM_OPS_PROM_MIRROR_BACKUP:-https://mirrors.bfsu.edu.cn/github-release/prometheus/prometheus/LatestRelease/}"
 LLM_OPS_AM_MIRROR="${LLM_OPS_AM_MIRROR:-https://mirror.nju.edu.cn/github-release/prometheus/alertmanager/LatestRelease/}"
 LLM_OPS_NE_MIRROR="${LLM_OPS_NE_MIRROR:-https://mirror.nju.edu.cn/github-release/prometheus/node_exporter/LatestRelease/}"
 LLM_OPS_GRAFANA_MIRROR="${LLM_OPS_GRAFANA_MIRROR:-https://mirrors.huaweicloud.com/grafana/}"
@@ -69,10 +71,10 @@ usage() {
 LLM-Ops 全环境通用一键安装脚本
 
 可选参数:
-  --cn                        启用国内高速镜像优先模式（清华 TUNA / 南大 NJU / 华为云 / 阿里云）
-  --mirror <global|cn>        下载镜像区域（默认 global，国内服务器推荐 cn）
+  --cn                        启用国内高速镜像优先模式（清华 TUNA / 北外 BFSU / 南大 NJU / 华为云 / 阿里云）
+  --mirror <auto|global|cn>   下载镜像区域（默认 auto：先测直连 GitHub，不通自动切国内高速镜像）
   --mode <auto|docker|native> 部署模式（默认 auto：有 Docker 用 Docker，无 Docker 自动用 Native）
-  --dir <path>                安装目录（默认 root 为 /opt/llm-ops，普通用户为 ~/llm-ops）
+  --dir <path>                安装目录（默认当前目录下的 ./llm-ops，防止 /opt 等目录不存在或无权限）
   --repo <owner/repo>         GitHub 仓库（默认: ${LLM_OPS_REPO}）
   --branch <branch>           分支名（默认: ${LLM_OPS_BRANCH}）
   --image <image:tag>         Docker 模式下自定义 llm-guard 镜像地址
@@ -116,18 +118,65 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+SCRIPT_STDOUT_IS_TTY=false
+[[ -t 1 ]] && SCRIPT_STDOUT_IS_TTY=true
+
+run_with_timeout() {
+  local secs="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
+url_host() {
+  echo "$1" | sed -E 's|^https?://([^/]+).*|\1|'
+}
+
+has_interactive_tty() {
+  [[ "$NON_INTERACTIVE" != "true" ]] || return 1
+  # Check top-level stdout TTY (captured at startup before any $(...) subshell) and stderr TTY
+  [[ "$SCRIPT_STDOUT_IS_TTY" == "true" ]] || return 1
+  [[ -t 2 ]] || return 1
+  # Actually verify /dev/tty can be opened (unlike `-r /dev/tty`, which is falsely true on 0666 dev node)
+  (exec </dev/tty) 2>/dev/null || return 1
+  return 0
+}
+
 ask() {
   local prompt="$1"
   local default_val="${2:-}"
+  local timeout_sec="${3:-}"
   local reply=""
-  if [[ "$NON_INTERACTIVE" == "true" ]] || [[ ! -r /dev/tty ]]; then
+  if ! has_interactive_tty; then
     echo "$default_val"
     return
   fi
-  if [[ -n "$default_val" ]]; then
-    read -r -p "${prompt} [默认: ${default_val}]: " reply </dev/tty || true
+  # When invoked via `curl ... | bash` (stdin is a pipe), apply a short read timeout so Web IDE / Cloud Studio never hangs
+  if [[ -z "$timeout_sec" && ! -t 0 ]]; then
+    timeout_sec="10"
+  fi
+  local rc=0
+  if [[ -n "$timeout_sec" && "$timeout_sec" -gt 0 ]]; then
+    if [[ -n "$default_val" ]]; then
+      printf "%s [默认: %s, %ss无输入自动继续]: " "$prompt" "$default_val" "$timeout_sec" >&2
+    else
+      printf "%s [%ss无输入自动跳过]: " "$prompt" "$timeout_sec" >&2
+    fi
+    read -r -t "$timeout_sec" reply </dev/tty || rc=$?
+    if (( rc > 128 )); then
+      echo "" >&2
+      warn "超过 ${timeout_sec}s 未输入，自动采用默认值: ${default_val:-空}"
+    fi
   else
-    read -r -p "${prompt}: " reply </dev/tty || true
+    if [[ -n "$default_val" ]]; then
+      printf "%s [默认: %s]: " "$prompt" "$default_val" >&2
+    else
+      printf "%s: " "$prompt" >&2
+    fi
+    read -r reply </dev/tty || true
   fi
   echo "${reply:-$default_val}"
 }
@@ -140,32 +189,57 @@ detect_arch() {
   esac
 }
 
+is_valid_archive() {
+  local file="$1"
+  [[ -s "$file" ]] || return 1
+  if command -v gzip >/dev/null 2>&1; then
+    gzip -t "$file" >/dev/null 2>&1
+  else
+    tar -tzf "$file" >/dev/null 2>&1
+  fi
+}
+
+is_valid_elf() {
+  local file="$1"
+  [[ -s "$file" ]] || return 1
+  local magic=""
+  magic="$(od -An -tx1 -N4 "$file" 2>/dev/null | tr -d ' \n' || true)"
+  if [[ -n "$magic" ]]; then
+    [[ "$magic" == "7f454c46" ]]
+    return $?
+  fi
+  ! head -c 64 "$file" 2>/dev/null | grep -qiE '<html|<!doctype|not found|rate limit'
+}
+
 download_file() {
   local url="$1"
   local dest="$2"
-  local min_speed="${3:-51200}" # Default 50 KB/s floor for binary tarballs so slow links fail over fast!
+  local min_speed="${3:-51200}" # Default 50 KB/s floor for binary tarballs so slow links fail over fast
   local speed_time="${4:-12}"
+  local max_time="${5:-150}"
   local final_url="$url"
   if [[ -n "$LLM_OPS_GH_PROXY" && "$url" == https://github.com/* ]]; then
     final_url="${LLM_OPS_GH_PROXY%/}/${url}"
   fi
   rm -f "$dest"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 10 --speed-time "$speed_time" --speed-limit "$min_speed" -o "$dest" "$final_url"
+    curl -fsSL --connect-timeout 8 --max-time "$max_time" \
+      --speed-time "$speed_time" --speed-limit "$min_speed" \
+      -o "$dest" "$final_url"
   elif command -v wget >/dev/null 2>&1; then
-    wget -q --timeout=15 --tries=2 -O "$dest" "$final_url"
+    run_with_timeout "$max_time" wget -q --timeout=15 --tries=2 -O "$dest" "$final_url"
   else
     error "需要 curl 或 wget 来下载安装包"
     exit 1
   fi
 }
 
-# Resolve a tarball URL from a mirror directory index (e.g. TUNA / NJU / HuaweiCloud)
+# Resolve a tarball URL from a mirror directory index (e.g. TUNA / BFSU / NJU / HuaweiCloud)
 resolve_mirror_index_url() {
   local base_url="$1"
   local pattern="$2"
   local html=""
-  html="$(curl -fsSL --connect-timeout 6 --max-time 10 "$base_url" 2>/dev/null || true)"
+  html="$(curl -fsSL --connect-timeout 5 --max-time 8 "$base_url" 2>/dev/null || true)"
   if [[ -z "$html" ]]; then
     return 1
   fi
@@ -181,32 +255,76 @@ resolve_mirror_index_url() {
   fi
 }
 
-# Try multiple candidate URLs with automatic low-speed failover (works globally + China mirrors)
-download_any() {
+validate_downloaded_file() {
   local dest="$1"
-  shift
-  local u=""
-  for u in "$@"; do
+  local validator="$2"
+  case "$validator" in
+    archive) is_valid_archive "$dest" ;;
+    elf)     is_valid_elf "$dest" ;;
+    *)       [[ -s "$dest" ]] ;;
+  esac
+}
+
+# Try multiple candidate URLs with:
+#   Pass 1: Fast mirror failover (e.g. >= 50KB/s, bounded max_time) + visible progress logs
+#   Pass 2: Low-speed rescue (>= 4KB/s, max 300s) for rate-limited containers (e.g. Cloud Studio)
+download_with_validation() {
+  local dest="$1"
+  local validator="$2"
+  local fast_min_speed="$3"
+  local fast_speed_time="$4"
+  local fast_max_time="$5"
+  shift 5
+  local urls=("$@")
+  local u="" host="" valid_urls=()
+
+  for u in "${urls[@]}"; do
     [[ -z "$u" ]] && continue
-    if download_file "$u" "$dest" 51200 12 2>/dev/null && [[ -s "$dest" ]]; then
+    valid_urls+=("$u")
+    host="$(url_host "$u")"
+    info "  -> 尝试下载源: ${host} ..."
+    if download_file "$u" "$dest" "$fast_min_speed" "$fast_speed_time" "$fast_max_time" 2>/dev/null && validate_downloaded_file "$dest" "$validator"; then
       return 0
     fi
+    rm -f "$dest"
+    warn "  -> 下载源 ${host} 超时、限速或内容异常，自动切换下一镜像..."
   done
+
+  if (( fast_min_speed > 4096 && ${#valid_urls[@]} > 0 )); then
+    warn "  -> 当前环境镜像速率低于 $((fast_min_speed / 1024)) KB/s，启用低速兜底下载..."
+    local tried=0
+    for u in "${valid_urls[@]}"; do
+      [[ -z "$u" ]] && continue
+      host="$(url_host "$u")"
+      info "  -> 低速兜底下载: ${host} (最长 300s)..."
+      if download_file "$u" "$dest" 4096 25 300 2>/dev/null && validate_downloaded_file "$dest" "$validator"; then
+        return 0
+      fi
+      rm -f "$dest"
+      tried=$((tried + 1))
+      (( tried >= 3 )) && break
+    done
+  fi
   return 1
 }
 
-# Same as download_any but with a gentler speed threshold for tiny (<200KB) files like source tarballs
+download_any() {
+  local dest="$1"
+  shift
+  download_with_validation "$dest" "nonempty" 51200 12 150 "$@"
+}
+
+download_archive_any() {
+  local dest="$1"
+  shift
+  download_with_validation "$dest" "archive" 51200 12 150 "$@"
+}
+
+# Same as download_archive_any but with a gentler speed threshold for tiny (<200KB) files like source tarballs
 download_small_any() {
   local dest="$1"
   shift
-  local u=""
-  for u in "$@"; do
-    [[ -z "$u" ]] && continue
-    if download_file "$u" "$dest" 4096 15 2>/dev/null && [[ -s "$dest" ]]; then
-      return 0
-    fi
-  done
-  return 1
+  download_with_validation "$dest" "archive" 4096 15 45 "$@"
 }
 
 is_port_in_use() {
@@ -239,11 +357,11 @@ pick_free_port() {
   while is_port_in_use "$candidate"; do
     candidate=$((candidate + 1))
   done
-  if [[ "$NON_INTERACTIVE" == "true" ]]; then
+  if [[ "$NON_INTERACTIVE" == "true" || ! -t 0 ]] || ! has_interactive_tty; then
     warn "自动切换 ${name} 端口至 ${candidate}"
     echo "$candidate"
   else
-    ask "请为 ${name} 指定可用端口" "$candidate"
+    ask "请为 ${name} 指定可用端口" "$candidate" "15"
   fi
 }
 
@@ -262,17 +380,30 @@ EOF
 }
 
 detect_deploy_mode() {
-  info "1/6 检测宿主机运行环境与部署模式..."
+  info "1/6 检测宿主机运行环境、网络区域与部署模式..."
+  if [[ "$LLM_OPS_MIRROR" == "auto" ]]; then
+    if command -v curl >/dev/null 2>&1 && curl -fsSI --connect-timeout 3 --max-time 4 "https://github.com" >/dev/null 2>&1; then
+      LLM_OPS_MIRROR="global"
+      ok "网络探测: 可快速直连 GitHub，采用 [海外官方源优先] 模式"
+    else
+      LLM_OPS_MIRROR="cn"
+      warn "网络探测: 直连 GitHub 超时或受限，自动切换为 [国内高速镜像优先 (--cn)] 模式"
+    fi
+  elif [[ "$LLM_OPS_MIRROR" != "global" && "$LLM_OPS_MIRROR" != "cn" ]]; then
+    error "不支持的 --mirror: ${LLM_OPS_MIRROR}（可选 auto / global / cn）"
+    exit 1
+  fi
+
   if [[ "$LLM_OPS_MODE" == "auto" ]]; then
-    if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    if command -v docker >/dev/null 2>&1 && run_with_timeout 6 docker info >/dev/null 2>&1 && run_with_timeout 6 docker compose version >/dev/null 2>&1; then
       LLM_OPS_MODE="docker"
       ok "检测到可用的 Docker + Compose 环境，自动选择 [Docker 模式]"
     else
       LLM_OPS_MODE="native"
-      ok "未检测到 Docker 守护进程（常见于云端 GPU 容器实例），自动切换为 [Native 单目录轻量模式]"
+      ok "未检测到可用 Docker 守护进程（常见于云端 GPU/IDE 容器实例），自动切换为 [Native 单目录轻量模式]"
     fi
   elif [[ "$LLM_OPS_MODE" == "docker" ]]; then
-    if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+    if ! command -v docker >/dev/null 2>&1 || ! run_with_timeout 6 docker info >/dev/null 2>&1 || ! run_with_timeout 6 docker compose version >/dev/null 2>&1; then
       error "已显式指定 --mode docker，但 Docker / Docker Compose 不可用。可改用 --mode native 无需 Docker 部署。"
       exit 1
     fi
@@ -297,16 +428,23 @@ prepare_workspace() {
       ok "检测到当前已在本地项目目录中: ${LLM_OPS_DIR}"
       return
     fi
-    if [[ "$(id -u)" -eq 0 ]]; then
+    local cur_dir
+    cur_dir="$(pwd)"
+    if [[ "$cur_dir" != "/" && -w "$cur_dir" ]]; then
+      LLM_OPS_DIR="${cur_dir}/llm-ops"
+    elif [[ -n "${HOME:-}" && -d "${HOME}" && -w "${HOME}" ]]; then
+      LLM_OPS_DIR="${HOME}/llm-ops"
+    elif [[ "$(id -u)" -eq 0 && -d "/opt" && -w "/opt" ]]; then
       LLM_OPS_DIR="/opt/llm-ops"
     else
-      LLM_OPS_DIR="${HOME}/llm-ops"
+      LLM_OPS_DIR="/tmp/llm-ops"
     fi
   fi
 
   if [[ -d "${LLM_OPS_DIR}/.git" ]]; then
     info "目录 ${LLM_OPS_DIR} 已存在，拉取最新更新..."
-    git -C "$LLM_OPS_DIR" pull --ff-only || warn "git pull 跳过，保留本地文件"
+    GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=5120 GIT_HTTP_LOW_SPEED_TIME=12 \
+      run_with_timeout 25 git -C "$LLM_OPS_DIR" pull --ff-only || warn "git pull 跳过，保留本地文件"
   elif [[ -f "${LLM_OPS_DIR}/deploy/docker-compose.yml" ]]; then
     ok "复用已有目录: ${LLM_OPS_DIR}"
   else
@@ -314,46 +452,56 @@ prepare_workspace() {
     local cloned=false
     local gh_p1="${LLM_OPS_GH_PROXY:-$LLM_OPS_CN_GH_PROXY}"
     local gh_p2="${LLM_OPS_CN_GH_PROXY_BACKUP}"
+    local gh_p3="${LLM_OPS_CN_GH_PROXY_BACKUP2}"
     gh_p1="${gh_p1%/}"
     gh_p2="${gh_p2%/}"
+    gh_p3="${gh_p3%/}"
     local clone_urls=()
     if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
       clone_urls=(
         "${gh_p1}/https://github.com/${LLM_OPS_REPO}.git"
         "${gh_p2}/https://github.com/${LLM_OPS_REPO}.git"
+        "${gh_p3}/https://github.com/${LLM_OPS_REPO}.git"
         "https://github.com/${LLM_OPS_REPO}.git"
       )
     else
       clone_urls=(
         "https://github.com/${LLM_OPS_REPO}.git"
         "${gh_p1}/https://github.com/${LLM_OPS_REPO}.git"
+        "${gh_p2}/https://github.com/${LLM_OPS_REPO}.git"
       )
     fi
 
     if command -v git >/dev/null 2>&1; then
       for clone_url in "${clone_urls[@]}"; do
-        if GIT_HTTP_LOW_SPEED_LIMIT=5120 GIT_HTTP_LOW_SPEED_TIME=12 \
-           git clone --depth 1 --branch "$LLM_OPS_BRANCH" "$clone_url" "$LLM_OPS_DIR" 2>/dev/null; then
+        info "  -> 尝试克隆源码: $(url_host "$clone_url") ..."
+        if GIT_TERMINAL_PROMPT=0 GIT_HTTP_LOW_SPEED_LIMIT=5120 GIT_HTTP_LOW_SPEED_TIME=12 \
+           run_with_timeout 30 git clone --depth 1 --branch "$LLM_OPS_BRANCH" "$clone_url" "$LLM_OPS_DIR" 2>/dev/null; then
           cloned=true
           break
         fi
+        warn "  -> 克隆源 $(url_host "$clone_url") 超时或不可用，自动切换..."
         rm -rf "${LLM_OPS_DIR:?}"/* "${LLM_OPS_DIR:?}"/.[!.]* 2>/dev/null || true
       done
     fi
     if [[ "$cloned" != "true" ]]; then
       info "通过多镜像 tarball 下载源码..."
-      local tmp_src="/tmp/llm-ops-src-$$.tar.gz"
+      local tmp_base="${TMPDIR:-/tmp}"
+      [[ ! -d "$tmp_base" || ! -w "$tmp_base" ]] && tmp_base="${LLM_OPS_DIR}"
+      local tmp_src="${tmp_base}/llm-ops-src-$$.tar.gz"
       local src_url="https://github.com/${LLM_OPS_REPO}/archive/refs/heads/${LLM_OPS_BRANCH}.tar.gz"
       if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
         download_small_any "$tmp_src" \
           "${gh_p1}/${src_url}" \
           "${gh_p2}/${src_url}" \
+          "${gh_p3}/${src_url}" \
           "$src_url"
       else
         download_small_any "$tmp_src" \
           "$src_url" \
           "${gh_p1}/${src_url}" \
-          "${gh_p2}/${src_url}"
+          "${gh_p2}/${src_url}" \
+          "${gh_p3}/${src_url}"
       fi
       tar -xzf "$tmp_src" --strip-components=1 -C "$LLM_OPS_DIR"
       rm -f "$tmp_src"
@@ -363,9 +511,25 @@ prepare_workspace() {
   ok "项目目录就绪: ${LLM_OPS_DIR}"
 }
 
+resolve_docker_registry_prefix() {
+  local prefix="${LLM_OPS_DOCKER_REGISTRY_PREFIX}"
+  if [[ -z "$prefix" && "$LLM_OPS_MIRROR" == "cn" ]]; then
+    if ! grep -q "registry-mirrors" /etc/docker/daemon.json 2>/dev/null; then
+      prefix="docker.m.daocloud.io/"
+    fi
+  fi
+  echo "$prefix"
+}
+
 build_guard_docker_image() {
   local tag="$1"
   local build_args=()
+  local docker_prefix
+  docker_prefix="$(resolve_docker_registry_prefix)"
+  if [[ -n "$docker_prefix" ]]; then
+    info "Docker 构建启用公共基础镜像加速 (${docker_prefix})"
+    build_args+=("--build-arg" "DOCKER_REGISTRY_PREFIX=${docker_prefix}")
+  fi
   if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
     info "国内极速模式：Docker 构建启用 Alpine 镜像加速 (${LLM_OPS_ALPINE_MIRROR})"
     build_args+=("--build-arg" "ALPINE_MIRROR=${LLM_OPS_ALPINE_MIRROR}")
@@ -398,14 +562,28 @@ prepare_guard_docker() {
     return
   fi
 
-  if docker pull "$LLM_OPS_IMAGE" >/dev/null 2>&1; then
-    ok "已拉取预构建镜像: ${LLM_OPS_IMAGE}"
-  else
-    warn "未能拉取远端镜像 ${LLM_OPS_IMAGE}，自动切换为本地极速构建..."
-    LLM_OPS_IMAGE="llm-ops/llm-guard:local"
-    build_guard_docker_image "$LLM_OPS_IMAGE"
-    ok "本地构建完成: ${LLM_OPS_IMAGE}"
+  local pull_timeout=90
+  local try_pull=true
+  if [[ "$LLM_OPS_MIRROR" == "cn" && "$LLM_OPS_IMAGE" == ghcr.io/* ]]; then
+    pull_timeout=20
+    if command -v curl >/dev/null 2>&1 && ! curl -sS --connect-timeout 3 --max-time 4 -o /dev/null "https://ghcr.io/v2/" 2>/dev/null; then
+      warn "国内网络直连 ghcr.io 受限，直接切换为本地极速构建..."
+      try_pull=false
+    fi
   fi
+
+  if [[ "$try_pull" == "true" ]]; then
+    info "尝试拉取预构建镜像 ${LLM_OPS_IMAGE} (超时 ${pull_timeout}s)..."
+    if run_with_timeout "$pull_timeout" docker pull "$LLM_OPS_IMAGE"; then
+      ok "已拉取预构建镜像: ${LLM_OPS_IMAGE}"
+      return
+    fi
+  fi
+
+  warn "未能快速拉取远端镜像 ${LLM_OPS_IMAGE}，自动切换为本地极速构建..."
+  LLM_OPS_IMAGE="llm-ops/llm-guard:local"
+  build_guard_docker_image "$LLM_OPS_IMAGE"
+  ok "本地构建完成: ${LLM_OPS_IMAGE}"
 }
 
 prepare_native_binaries() {
@@ -414,11 +592,17 @@ prepare_native_binaries() {
   arch="$(detect_arch)"
   local rt="${LLM_OPS_DIR}/runtime"
   local bin_dir="${rt}/bin"
-  local tmp_dl="/tmp/llm-ops-dl-$$"
+  local tmp_base="${TMPDIR:-/tmp}"
+  [[ ! -d "$tmp_base" || ! -w "$tmp_base" ]] && tmp_base="${rt}"
+  local tmp_dl="${tmp_base}/llm-ops-dl-$$"
   mkdir -p "$bin_dir" "$tmp_dl"
 
   local gh_p1="${LLM_OPS_GH_PROXY:-$LLM_OPS_CN_GH_PROXY}"
+  local gh_p2="${LLM_OPS_CN_GH_PROXY_BACKUP}"
+  local gh_p3="${LLM_OPS_CN_GH_PROXY_BACKUP2}"
   gh_p1="${gh_p1%/}"
+  gh_p2="${gh_p2%/}"
+  gh_p3="${gh_p3%/}"
 
   # 3.1 llm-guard binary
   if [[ "$BUILD_LOCAL" == "true" || ! -x "${bin_dir}/llm-guard" ]]; then
@@ -426,14 +610,20 @@ prepare_native_binaries() {
     if [[ "$BUILD_LOCAL" != "true" && -n "$LLM_OPS_REPO" ]]; then
       local rel_url="https://github.com/${LLM_OPS_REPO}/releases/latest/download/llm-guard-linux-${arch}"
       if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
-        # In CN mode, try GitHub proxy quickly (>= 80KB/s for 8s); if slow, immediately build via Go mirror (~12MB/s -> 8s total!)
-        if download_file "${gh_p1}/${rel_url}" "${bin_dir}/llm-guard" 81920 8 2>/dev/null && [[ -s "${bin_dir}/llm-guard" ]]; then
-          chmod +x "${bin_dir}/llm-guard"
-          downloaded=true
-          ok "已下载预编译 llm-guard (linux-${arch})"
-        fi
+        # In CN mode, quickly try GitHub proxies (>= 80KB/s for 8s, max 25s); if slow, immediately build via Go mirror
+        local cand_u=""
+        for cand_u in "${gh_p1}/${rel_url}" "${gh_p2}/${rel_url}" "${gh_p3}/${rel_url}"; do
+          info "  -> 尝试下载预编译 llm-guard: $(url_host "$cand_u") ..."
+          if download_file "$cand_u" "${bin_dir}/llm-guard" 81920 8 25 2>/dev/null && is_valid_elf "${bin_dir}/llm-guard"; then
+            chmod +x "${bin_dir}/llm-guard"
+            downloaded=true
+            ok "已下载预编译 llm-guard (linux-${arch})"
+            break
+          fi
+          rm -f "${bin_dir}/llm-guard"
+        done
       else
-        if download_any "${bin_dir}/llm-guard" "$rel_url" "${gh_p1}/${rel_url}" 2>/dev/null; then
+        if download_with_validation "${bin_dir}/llm-guard" "elf" 51200 12 90 "$rel_url" "${gh_p1}/${rel_url}" "${gh_p2}/${rel_url}"; then
           chmod +x "${bin_dir}/llm-guard"
           downloaded=true
           ok "已下载预编译 llm-guard (linux-${arch})"
@@ -452,12 +642,12 @@ prepare_native_binaries() {
         local go_tgz="${tmp_dl}/go.tar.gz"
         local go_mirror_base="${LLM_OPS_GO_MIRROR%/}"
         if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
-          download_any "$go_tgz" \
+          download_archive_any "$go_tgz" \
             "${go_mirror_base}/go${GO_TOOL_VERSION}.linux-${arch}.tar.gz" \
             "https://golang.google.cn/dl/go${GO_TOOL_VERSION}.linux-${arch}.tar.gz" \
             "https://go.dev/dl/go${GO_TOOL_VERSION}.linux-${arch}.tar.gz"
         else
-          download_any "$go_tgz" \
+          download_archive_any "$go_tgz" \
             "https://go.dev/dl/go${GO_TOOL_VERSION}.linux-${arch}.tar.gz" \
             "https://golang.google.cn/dl/go${GO_TOOL_VERSION}.linux-${arch}.tar.gz" \
             "${go_mirror_base}/go${GO_TOOL_VERSION}.linux-${arch}.tar.gz"
@@ -474,17 +664,18 @@ prepare_native_binaries() {
     ok "复用已有 llm-guard 二进制"
   fi
 
-  # 3.2 Prometheus (CN: Custom/TUNA -> NJU -> gh-proxy -> GitHub | Global: GitHub -> TUNA -> NJU)
+  # 3.2 Prometheus (CN: TUNA -> BFSU -> NJU -> gh-proxies -> GitHub | Global: GitHub -> TUNA -> BFSU -> NJU)
   if [[ ! -x "${bin_dir}/prometheus" ]]; then
     info "下载 Prometheus (linux-${arch}, 镜像模式: ${LLM_OPS_MIRROR})..."
     local prom_gh="https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-${arch}.tar.gz"
-    local prom_m1 prom_m2
+    local prom_m1 prom_m2 prom_m3
     prom_m1="$(resolve_mirror_index_url "$LLM_OPS_PROM_MIRROR" "prometheus-[0-9.]+\\.linux-${arch}\\.tar\\.gz" || true)"
-    prom_m2="$(resolve_mirror_index_url "https://mirror.nju.edu.cn/github-release/prometheus/prometheus/LatestRelease/" "prometheus-[0-9.]+\\.linux-${arch}\\.tar\\.gz" || true)"
+    prom_m2="$(resolve_mirror_index_url "$LLM_OPS_PROM_MIRROR_BACKUP" "prometheus-[0-9.]+\\.linux-${arch}\\.tar\\.gz" || true)"
+    prom_m3="$(resolve_mirror_index_url "https://mirror.nju.edu.cn/github-release/prometheus/prometheus/LatestRelease/" "prometheus-[0-9.]+\\.linux-${arch}\\.tar\\.gz" || true)"
     if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
-      download_any "${tmp_dl}/prom.tar.gz" "$prom_m1" "$prom_m2" "${gh_p1}/${prom_gh}" "$prom_gh"
+      download_archive_any "${tmp_dl}/prom.tar.gz" "$prom_m1" "$prom_m2" "$prom_m3" "${gh_p1}/${prom_gh}" "${gh_p2}/${prom_gh}" "${gh_p3}/${prom_gh}" "$prom_gh"
     else
-      download_any "${tmp_dl}/prom.tar.gz" "$prom_gh" "$prom_m1" "$prom_m2" "${gh_p1}/${prom_gh}"
+      download_archive_any "${tmp_dl}/prom.tar.gz" "$prom_gh" "$prom_m1" "$prom_m2" "$prom_m3" "${gh_p1}/${prom_gh}" "${gh_p2}/${prom_gh}"
     fi
     mkdir -p "${tmp_dl}/prom"
     tar -xzf "${tmp_dl}/prom.tar.gz" -C "${tmp_dl}/prom"
@@ -495,16 +686,16 @@ prepare_native_binaries() {
     ok "Prometheus 就绪 ($("${bin_dir}/prometheus" --version 2>&1 | head -n 1))"
   fi
 
-  # 3.3 Alertmanager (CN: Custom/NJU -> gh-proxy -> GitHub | Global: GitHub -> NJU)
+  # 3.3 Alertmanager (CN: NJU -> gh-proxies -> GitHub | Global: GitHub -> NJU -> gh-proxies)
   if [[ ! -x "${bin_dir}/alertmanager" ]]; then
     info "下载 Alertmanager (linux-${arch}, 镜像模式: ${LLM_OPS_MIRROR})..."
     local am_gh="https://github.com/prometheus/alertmanager/releases/download/v${AM_VERSION}/alertmanager-${AM_VERSION}.linux-${arch}.tar.gz"
     local am_m1
     am_m1="$(resolve_mirror_index_url "$LLM_OPS_AM_MIRROR" "alertmanager-[0-9.]+\\.linux-${arch}\\.tar\\.gz" || true)"
     if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
-      download_any "${tmp_dl}/am.tar.gz" "$am_m1" "${gh_p1}/${am_gh}" "$am_gh"
+      download_archive_any "${tmp_dl}/am.tar.gz" "$am_m1" "${gh_p1}/${am_gh}" "${gh_p2}/${am_gh}" "${gh_p3}/${am_gh}" "$am_gh"
     else
-      download_any "${tmp_dl}/am.tar.gz" "$am_gh" "$am_m1" "${gh_p1}/${am_gh}"
+      download_archive_any "${tmp_dl}/am.tar.gz" "$am_gh" "$am_m1" "${gh_p1}/${am_gh}" "${gh_p2}/${am_gh}"
     fi
     mkdir -p "${tmp_dl}/am"
     tar -xzf "${tmp_dl}/am.tar.gz" -C "${tmp_dl}/am"
@@ -515,16 +706,16 @@ prepare_native_binaries() {
     ok "Alertmanager 就绪"
   fi
 
-  # 3.4 Node Exporter (CN: Custom/NJU -> gh-proxy -> GitHub | Global: GitHub -> NJU)
+  # 3.4 Node Exporter (CN: NJU -> gh-proxies -> GitHub | Global: GitHub -> NJU -> gh-proxies)
   if [[ ! -x "${bin_dir}/node_exporter" ]]; then
     info "下载 Node Exporter (linux-${arch}, 镜像模式: ${LLM_OPS_MIRROR})..."
     local ne_gh="https://github.com/prometheus/node_exporter/releases/download/v${NODE_EXP_VERSION}/node_exporter-${NODE_EXP_VERSION}.linux-${arch}.tar.gz"
     local ne_m1
     ne_m1="$(resolve_mirror_index_url "$LLM_OPS_NE_MIRROR" "node_exporter-[0-9.]+\\.linux-${arch}\\.tar\\.gz" || true)"
     if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
-      download_any "${tmp_dl}/ne.tar.gz" "$ne_m1" "${gh_p1}/${ne_gh}" "$ne_gh"
+      download_archive_any "${tmp_dl}/ne.tar.gz" "$ne_m1" "${gh_p1}/${ne_gh}" "${gh_p2}/${ne_gh}" "${gh_p3}/${ne_gh}" "$ne_gh"
     else
-      download_any "${tmp_dl}/ne.tar.gz" "$ne_gh" "$ne_m1" "${gh_p1}/${ne_gh}"
+      download_archive_any "${tmp_dl}/ne.tar.gz" "$ne_gh" "$ne_m1" "${gh_p1}/${ne_gh}" "${gh_p2}/${ne_gh}"
     fi
     mkdir -p "${tmp_dl}/ne"
     tar -xzf "${tmp_dl}/ne.tar.gz" -C "${tmp_dl}/ne"
@@ -549,9 +740,9 @@ prepare_native_binaries() {
       fi
     fi
     if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
-      download_any "${tmp_dl}/grafana.tar.gz" "$gf_m1" "$gf_official"
+      download_archive_any "${tmp_dl}/grafana.tar.gz" "$gf_m1" "$gf_official"
     else
-      download_any "${tmp_dl}/grafana.tar.gz" "$gf_official" "$gf_m1"
+      download_archive_any "${tmp_dl}/grafana.tar.gz" "$gf_official" "$gf_m1"
     fi
     mkdir -p "${rt}/grafana"
     tar -xzf "${tmp_dl}/grafana.tar.gz" --strip-components=1 -C "${rt}/grafana"
@@ -572,9 +763,9 @@ run_discover_cmd() {
     if [[ "$(uname -s)" == "Linux" ]]; then
       flags+=("--network" "host" "--pid" "host")
     fi
-    docker run "${flags[@]}" "$LLM_OPS_IMAGE" "${args[@]}" 2>/dev/null || true
+    run_with_timeout 25 docker run "${flags[@]}" "$LLM_OPS_IMAGE" "${args[@]}" 2>/dev/null || true
   else
-    "${LLM_OPS_DIR}/runtime/bin/llm-guard" "${args[@]}" 2>/dev/null || true
+    run_with_timeout 25 "${LLM_OPS_DIR}/runtime/bin/llm-guard" "${args[@]}" 2>/dev/null || true
   fi
 }
 
@@ -593,37 +784,51 @@ discover_and_generate_config() {
     cp "$config_file" "${config_file}.bak.$(date +%Y%m%d%H%M%S)"
   fi
 
-  local discovered_table=""
   local discovered_yaml=""
-  discovered_table="$(run_discover_cmd table)"
   discovered_yaml="$(run_discover_cmd yaml)"
 
   echo ""
   echo -e "${CYAN}--- 自动发现的大模型服务 ---${NC}"
-  echo "${discovered_table:-（暂未自动发现运行中的大模型，稍后可随时执行 llm-ops add-target 添加）}"
+  if [[ -n "$discovered_yaml" && "$discovered_yaml" != "targets: []"* ]]; then
+    echo "$discovered_yaml" | awk '
+      function flush_item() {
+        if (name != "") {
+          printf "  - %-18s engine=%-10s url=%-28s heal=%s\n", name, engine, url, heal
+        }
+        name=""; engine=""; url=""; heal="none"
+      }
+      /^[[:space:]]*- name:/ { flush_item(); sub(/^.*name:[[:space:]]*/, ""); gsub(/"/, ""); name=$0; next }
+      /^[[:space:]]*engine:/ { sub(/^.*engine:[[:space:]]*/, ""); gsub(/"/, ""); engine=$0; next }
+      /^[[:space:]]*base_url:/ { sub(/^.*base_url:[[:space:]]*/, ""); gsub(/"/, ""); url=$0; next }
+      /^[[:space:]]*type:/ { sub(/^.*type:[[:space:]]*/, ""); gsub(/"/, ""); heal=$0; next }
+      END { flush_item() }
+    '
+  else
+    echo "（暂未自动发现运行中的大模型，稍后可随时执行 llm-ops add-target 添加）"
+  fi
   echo ""
 
   local custom_targets_yaml=""
-  if [[ "$NON_INTERACTIVE" != "true" && -r /dev/tty ]]; then
+  if has_interactive_tty; then
     local add_more
     add_more="$(ask "是否手动补充自定义端口/远程服务器上的大模型端点? (y/N)" "N")"
     while [[ "$add_more" =~ ^[Yy]$ ]]; do
       local t_name t_url t_engine t_heal t_key
-      t_url="$(ask "请输入模型接口地址（含自定义端口，例如 http://127.0.0.1:18000）" "")"
+      t_url="$(ask "请输入模型接口地址（含自定义端口，例如 http://127.0.0.1:18000）" "" "60")"
       [[ -z "$t_url" ]] && break
-      t_name="$(ask "给这个模型起个监控名称" "llm-custom-$(echo "$t_url" | grep -oE '[0-9]{2,5}' | tail -n1 || echo 1)")"
-      t_engine="$(ask "推理框架 (auto/vllm/ollama/sglang/llamacpp/tgi/xinference/lmdeploy/openai)" "auto")"
-      t_key="$(ask "API Key（无鉴权直接回车）" "")"
-      t_heal="$(ask "自愈重启方式 (docker/systemd/command/none)" "none")"
+      t_name="$(ask "给这个模型起个监控名称" "llm-custom-$(echo "$t_url" | grep -oE '[0-9]{2,5}' | tail -n1 || echo 1)" "60")"
+      t_engine="$(ask "推理框架 (auto/vllm/ollama/sglang/llamacpp/tgi/xinference/lmdeploy/openai)" "auto" "60")"
+      t_key="$(ask "API Key（无鉴权直接回车）" "" "60")"
+      t_heal="$(ask "自愈重启方式 (docker/systemd/command/none)" "none" "60")"
       local h_enabled="false" h_docker="" h_systemd="" h_cmd=""
       if [[ "$t_heal" == "docker" ]]; then
-        h_docker="$(ask "对应的 Docker 容器名" "")"
+        h_docker="$(ask "对应的 Docker 容器名" "" "60")"
         [[ -n "$h_docker" ]] && h_enabled="true"
       elif [[ "$t_heal" == "systemd" ]]; then
-        h_systemd="$(ask "对应的 Systemd 服务名（如 vllm.service）" "")"
+        h_systemd="$(ask "对应的 Systemd 服务名（如 vllm.service）" "" "60")"
         [[ -n "$h_systemd" ]] && h_enabled="true"
       elif [[ "$t_heal" == "command" ]]; then
-        h_cmd="$(ask "自定义重启命令" "")"
+        h_cmd="$(ask "自定义重启命令" "" "60")"
         [[ -n "$h_cmd" ]] && h_enabled="true"
       fi
 
@@ -661,15 +866,15 @@ discover_and_generate_config() {
   local feishu_en="false" feishu_url=""
   local ding_en="false" ding_url=""
   local wecom_en="false" wecom_url=""
-  if [[ "$NON_INTERACTIVE" != "true" && -r /dev/tty ]]; then
+  if has_interactive_tty; then
     local setup_alert
     setup_alert="$(ask "是否现在配置告警机器人 Webhook（飞书/钉钉/企业微信，稍后也可改 config.yaml）? (y/N)" "N")"
     if [[ "$setup_alert" =~ ^[Yy]$ ]]; then
-      feishu_url="$(ask "飞书机器人 Webhook URL（不配直接回车）" "")"
+      feishu_url="$(ask "飞书机器人 Webhook URL（不配直接回车）" "" "60")"
       [[ -n "$feishu_url" ]] && feishu_en="true"
-      ding_url="$(ask "钉钉机器人 Webhook URL（不配直接回车）" "")"
+      ding_url="$(ask "钉钉机器人 Webhook URL（不配直接回车）" "" "60")"
       [[ -n "$ding_url" ]] && ding_en="true"
-      wecom_url="$(ask "企业微信机器人 Webhook URL（不配直接回车）" "")"
+      wecom_url="$(ask "企业微信机器人 Webhook URL（不配直接回车）" "" "60")"
       [[ -n "$wecom_url" ]] && wecom_en="true"
     fi
   fi
@@ -788,12 +993,10 @@ start_docker_stack() {
     info "未检测到 GPU，自动以纯 CPU 轻量模式运行"
   fi
 
-  local docker_registry_prefix="${LLM_OPS_DOCKER_REGISTRY_PREFIX}"
-  if [[ -z "$docker_registry_prefix" && "$LLM_OPS_MIRROR" == "cn" ]]; then
-    if ! grep -q "registry-mirrors" /etc/docker/daemon.json 2>/dev/null; then
-      docker_registry_prefix="docker.m.daocloud.io/"
-      info "国内模式且未检测到 Docker daemon 镜像加速，自动启用 docker.m.daocloud.io/ 拉取公共镜像"
-    fi
+  local docker_registry_prefix
+  docker_registry_prefix="$(resolve_docker_registry_prefix)"
+  if [[ -n "$docker_registry_prefix" ]]; then
+    info "Docker 监控栈启用镜像加速前缀: ${docker_registry_prefix}"
   fi
 
   cat > "${LLM_OPS_DIR}/deploy/.env" <<EOF
@@ -879,8 +1082,12 @@ install_cli() {
   info "6/6 安装全局运维命令 llm-ops..."
   chmod +x "${LLM_OPS_DIR}/scripts/"*.sh
   local bin_dir="/usr/local/bin"
-  if [[ ! -w "$bin_dir" ]]; then
-    bin_dir="${HOME}/.local/bin"
+  if [[ ! -d "$bin_dir" || ! -w "$bin_dir" ]]; then
+    if [[ -n "${HOME:-}" && -d "${HOME}" && -w "${HOME}" ]]; then
+      bin_dir="${HOME}/.local/bin"
+    else
+      bin_dir="${LLM_OPS_DIR}/bin"
+    fi
     mkdir -p "$bin_dir"
   fi
 
@@ -891,6 +1098,9 @@ exec "${LLM_OPS_DIR}/scripts/llm-ops.sh" "\$@"
 EOF
   chmod +x "${bin_dir}/llm-ops"
   ok "已安装命令: ${bin_dir}/llm-ops"
+  if [[ ":${PATH}:" != *":${bin_dir}:"* ]]; then
+    warn "当前 PATH 未包含 ${bin_dir}，可执行: export PATH=\"${bin_dir}:\$PATH\" 或直接运行 ${bin_dir}/llm-ops"
+  fi
 }
 
 print_summary() {
