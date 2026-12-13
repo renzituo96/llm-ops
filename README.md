@@ -83,10 +83,10 @@ LLM_OPS_GH_PROXY="https://ghfast.top" \
 LLM_OPS_DOCKER_REGISTRY_PREFIX="docker.1ms.run/" \
   bash ./llm-ops/scripts/install.sh --cn
 
-# 示例 3：按需替换 Docker CE 安装源 / daemon 加速源 / Alpine 构建源
+# 示例 3：按需替换 Docker CE 安装源 / daemon 加速源 / Debian 构建源
 LLM_OPS_DOCKER_CE_MIRROR="https://mirrors.tuna.tsinghua.edu.cn/docker-ce" \
 LLM_OPS_DOCKER_DAEMON_MIRRORS="https://docker.1ms.run,https://docker.m.daocloud.io" \
-LLM_OPS_ALPINE_MIRROR="mirrors.tuna.tsinghua.edu.cn" \
+LLM_OPS_DEBIAN_MIRROR="mirrors.tuna.tsinghua.edu.cn" \
   bash ./llm-ops/scripts/install.sh --cn
 ```
 
@@ -102,7 +102,7 @@ LLM_OPS_ALPINE_MIRROR="mirrors.tuna.tsinghua.edu.cn" \
 | **Docker CE 自动安装软件源** | 阿里云 `mirrors.aliyun.com/docker-ce`（备 清华 TUNA） | `LLM_OPS_DOCKER_INSTALL_MIRROR` / `LLM_OPS_DOCKER_CE_MIRROR` | `scripts/install.sh` 顶部变量区 | `https://mirrors.tuna.tsinghua.edu.cn/docker-ce`、`https://mirrors.huaweicloud.com/docker-ce`、`AzureChinaCloud` |
 | **新装 Docker 默认 `daemon.json` 加速** | `https://docker.m.daocloud.io,https://docker.1ms.run` | `LLM_OPS_DOCKER_DAEMON_MIRRORS` | `scripts/install.sh` 顶部变量区 / `/etc/docker/daemon.json` | 云厂商专属容器镜像加速地址（阿里云 ACR / 腾讯云镜像加速） |
 | **Docker 公共镜像前缀（Prom/Grafana/AM/基础镜像）** | `docker.m.daocloud.io/`（仅无 `daemon.json` 加速时自动启用） | `LLM_OPS_DOCKER_REGISTRY_PREFIX` | `deploy/.env` 中 `DOCKER_REGISTRY_PREFIX` / `Dockerfile` | `docker.1ms.run/`、自建 Harbor / 私有仓库前缀 |
-| **Docker 构建 Alpine 软件源** | `mirrors.aliyun.com` | `LLM_OPS_ALPINE_MIRROR` | `scripts/install.sh` 顶部 / `Dockerfile` 的 `ALPINE_MIRROR` | `mirrors.tuna.tsinghua.edu.cn`、`mirrors.ustc.edu.cn`、`dl-cdn.alpinelinux.org` |
+| **Docker 构建 Debian 软件源** | `mirrors.aliyun.com` | `LLM_OPS_DEBIAN_MIRROR` | `scripts/install.sh` 顶部 / `Dockerfile` 的 `DEBIAN_MIRROR` | `mirrors.tuna.tsinghua.edu.cn`、`mirrors.ustc.edu.cn`、`deb.debian.org` |
 
 #### 已安装后想更换 Docker 镜像源
 只需编辑 `./llm-ops/deploy/.env` 中的 `DOCKER_REGISTRY_PREFIX=`（或直接配置系统 `/etc/docker/daemon.json` 的 `registry-mirrors` 并重启 Docker），然后重新启动即可：

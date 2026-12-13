@@ -32,7 +32,7 @@ LLM_OPS_DOCKER_CE_MIRROR="${LLM_OPS_DOCKER_CE_MIRROR:-https://mirrors.aliyun.com
 LLM_OPS_DOCKER_CE_MIRROR_BACKUP="${LLM_OPS_DOCKER_CE_MIRROR_BACKUP:-https://mirrors.tuna.tsinghua.edu.cn/docker-ce}" # 备用 Docker CE 软件包镜像源
 LLM_OPS_DOCKER_DAEMON_MIRRORS="${LLM_OPS_DOCKER_DAEMON_MIRRORS:-https://docker.m.daocloud.io,https://docker.1ms.run}" # 仅在全新安装 Docker 时写入 daemon.json
 LLM_OPS_DOCKER_REGISTRY_PREFIX="${LLM_OPS_DOCKER_REGISTRY_PREFIX:-}"                   # Docker Hub 公共镜像前缀（如 docker.m.daocloud.io/）
-LLM_OPS_ALPINE_MIRROR="${LLM_OPS_ALPINE_MIRROR:-mirrors.aliyun.com}"                   # Docker 本地构建 Alpine 软件源
+LLM_OPS_DEBIAN_MIRROR="${LLM_OPS_DEBIAN_MIRROR:-mirrors.aliyun.com}"                   # Docker 本地构建 Debian 软件源
 
 EXTRA_PORTS=""
 EXTRA_TARGETS=""
@@ -798,12 +798,12 @@ build_guard_docker_image() {
     build_args+=("--build-arg" "DOCKER_REGISTRY_PREFIX=${docker_prefix}")
   fi
   if [[ "$LLM_OPS_MIRROR" == "cn" ]]; then
-    info "国内极速模式：Docker 构建启用 Alpine 镜像加速 (${LLM_OPS_ALPINE_MIRROR})"
-    build_args+=("--build-arg" "ALPINE_MIRROR=${LLM_OPS_ALPINE_MIRROR}")
-  elif ! curl -fsSL --connect-timeout 3 --max-time 4 "https://dl-cdn.alpinelinux.org/alpine/v3.20/main/x86_64/APKINDEX.tar.gz" -o /dev/null 2>/dev/null; then
-    if curl -fsSL --connect-timeout 3 --max-time 4 "https://${LLM_OPS_ALPINE_MIRROR}/alpine/v3.20/main/x86_64/APKINDEX.tar.gz" -o /dev/null 2>/dev/null; then
-      info "检测到国内网络环境，构建自动启用 Alpine 镜像加速 (${LLM_OPS_ALPINE_MIRROR})"
-      build_args+=("--build-arg" "ALPINE_MIRROR=${LLM_OPS_ALPINE_MIRROR}")
+    info "国内极速模式：Docker 构建启用 Debian 镜像加速 (${LLM_OPS_DEBIAN_MIRROR})"
+    build_args+=("--build-arg" "DEBIAN_MIRROR=${LLM_OPS_DEBIAN_MIRROR}")
+  elif ! curl -fsSL --connect-timeout 3 --max-time 4 "https://deb.debian.org/debian/dists/bookworm/Release" -o /dev/null 2>/dev/null; then
+    if curl -fsSL --connect-timeout 3 --max-time 4 "https://${LLM_OPS_DEBIAN_MIRROR}/debian/dists/bookworm/Release" -o /dev/null 2>/dev/null; then
+      info "检测到国内网络环境，构建自动启用 Debian 镜像加速 (${LLM_OPS_DEBIAN_MIRROR})"
+      build_args+=("--build-arg" "DEBIAN_MIRROR=${LLM_OPS_DEBIAN_MIRROR}")
     fi
   fi
   docker_exec build "${build_args[@]}" -t "$tag" "$LLM_OPS_DIR"
@@ -824,27 +824,26 @@ prepare_guard_docker() {
     return
   fi
 
-  if docker_exec image inspect "$LLM_OPS_IMAGE" >/dev/null 2>&1; then
-    ok "检测到本地已有镜像，直接复用: ${LLM_OPS_IMAGE}"
-    return
-  fi
-
   local pull_timeout=90
   local try_pull=true
   if [[ "$LLM_OPS_MIRROR" == "cn" && "$LLM_OPS_IMAGE" == ghcr.io/* ]]; then
-    pull_timeout=20
+    pull_timeout=25
     if command -v curl >/dev/null 2>&1 && ! curl -sS --connect-timeout 3 --max-time 4 -o /dev/null "https://ghcr.io/v2/" 2>/dev/null; then
-      warn "国内网络直连 ghcr.io 受限，直接切换为本地极速构建..."
       try_pull=false
     fi
   fi
 
   if [[ "$try_pull" == "true" ]]; then
-    info "尝试拉取预构建镜像 ${LLM_OPS_IMAGE} (超时 ${pull_timeout}s)..."
+    info "尝试拉取最新预构建镜像 ${LLM_OPS_IMAGE} (超时 ${pull_timeout}s)..."
     if docker_exec_timeout "$pull_timeout" pull "$LLM_OPS_IMAGE"; then
-      ok "已拉取预构建镜像: ${LLM_OPS_IMAGE}"
+      ok "已拉取最新预构建镜像: ${LLM_OPS_IMAGE}"
       return
     fi
+  fi
+
+  if docker_exec image inspect "$LLM_OPS_IMAGE" >/dev/null 2>&1; then
+    warn "远端拉取超时或受限，复用本地已有镜像: ${LLM_OPS_IMAGE}"
+    return
   fi
 
   warn "未能快速拉取远端镜像 ${LLM_OPS_IMAGE}，自动切换为本地极速构建..."
@@ -1044,6 +1043,81 @@ EOF
   ok "已生成配置文件: ${config_file}"
 }
 
+find_host_nvml_lib() {
+  local cand=""
+  if command -v ldconfig >/dev/null 2>&1; then
+    cand="$(ldconfig -p 2>/dev/null | awk '/libnvidia-ml\.so\.1/ {print $NF; exit}' || true)"
+    if [[ -n "$cand" && -r "$cand" ]]; then
+      readlink -f "$cand" 2>/dev/null || echo "$cand"
+      return 0
+    fi
+  fi
+  for cand in \
+    /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1 \
+    /usr/lib/aarch64-linux-gnu/libnvidia-ml.so.1 \
+    /usr/lib64/libnvidia-ml.so.1 \
+    /lib/x86_64-linux-gnu/libnvidia-ml.so.1 \
+    /lib/aarch64-linux-gnu/libnvidia-ml.so.1 \
+    /usr/local/nvidia/lib64/libnvidia-ml.so.1; do
+    if [[ -r "$cand" ]]; then
+      readlink -f "$cand" 2>/dev/null || echo "$cand"
+      return 0
+    fi
+  done
+  return 1
+}
+
+try_setup_nvidia_direct_overlay() {
+  local smi_bin nvml_lib
+  smi_bin="$(command -v nvidia-smi 2>/dev/null || true)"
+  [[ -n "$smi_bin" ]] && smi_bin="$(readlink -f "$smi_bin" 2>/dev/null || echo "$smi_bin")"
+  nvml_lib="$(find_host_nvml_lib || true)"
+  if [[ -z "$smi_bin" || ! -x "$smi_bin" || -z "$nvml_lib" || ! -r "$nvml_lib" || ! -e /dev/nvidiactl ]]; then
+    return 1
+  fi
+
+  local gpu_devs=("/dev/nvidiactl")
+  local dev=""
+  for dev in /dev/nvidia[0-9]*; do
+    if [[ -e "$dev" && "$dev" =~ ^/dev/nvidia[0-9]+$ ]]; then
+      gpu_devs+=("$dev")
+    fi
+  done
+  if (( ${#gpu_devs[@]} < 2 )); then
+    return 1
+  fi
+
+  local dev_args=()
+  for dev in "${gpu_devs[@]}"; do
+    dev_args+=("--device" "${dev}:${dev}")
+  done
+
+  if ! docker_exec_timeout 12 run --rm "${dev_args[@]}" \
+       -v "${smi_bin}:/usr/bin/nvidia-smi:ro" \
+       -v "${nvml_lib}:/usr/local/nvidia/lib/libnvidia-ml.so.1:ro" \
+       -e "LD_LIBRARY_PATH=/usr/local/nvidia/lib" \
+       --entrypoint nvidia-smi "$LLM_OPS_IMAGE" -L >/dev/null 2>&1; then
+    return 1
+  fi
+
+  local direct_file="${LLM_OPS_DIR}/deploy/docker-compose.gpu-direct.yml"
+  {
+    echo "# 自动生成的轻量 NVIDIA 直通叠加配置（免 nvidia-container-toolkit，0 显存占用）"
+    echo "services:"
+    echo "  llm-guard:"
+    echo "    devices:"
+    for dev in "${gpu_devs[@]}"; do
+      echo "      - \"${dev}:${dev}\""
+    done
+    echo "    volumes:"
+    echo "      - \"${smi_bin}:/usr/bin/nvidia-smi:ro\""
+    echo "      - \"${nvml_lib}:/usr/local/nvidia/lib/libnvidia-ml.so.1:ro\""
+    echo "    environment:"
+    echo "      - LD_LIBRARY_PATH=/usr/local/nvidia/lib"
+  } > "$direct_file"
+  return 0
+}
+
 start_docker_stack() {
   info "5/6 检测端口、GPU 能力并启动 Docker 监控告警栈..."
 
@@ -1051,6 +1125,7 @@ start_docker_stack() {
     (cd "${LLM_OPS_DIR}/deploy" && docker_exec compose down --remove-orphans >/dev/null 2>&1 || true)
   fi
   docker_exec rm -f llm-ops-guard llm-ops-prometheus llm-ops-alertmanager llm-ops-grafana llm-ops-node-exporter llm-ops-dcgm-exporter >/dev/null 2>&1 || true
+  rm -f "${LLM_OPS_DIR}/deploy/docker-compose.gpu-direct.yml"
 
   GRAFANA_PORT="$(pick_free_port "Grafana" "$GRAFANA_PORT")"
   PROMETHEUS_PORT="$(pick_free_port "Prometheus" "$PROMETHEUS_PORT")"
@@ -1074,11 +1149,25 @@ start_docker_stack() {
   fi
 
   if command -v nvidia-smi >/dev/null 2>&1; then
+    local gpu_ready=false
     if docker_exec info 2>/dev/null | grep -qiE "Runtimes:.*nvidia|nvidia"; then
-      compose_files="${compose_files}:docker-compose.gpu.yml"
-      ok "检测到 NVIDIA GPU 与容器运行时，已启用 0 显存占用 GPU 指标采集"
-    else
-      warn "检测到 NVIDIA GPU 但未安装 nvidia-container-toolkit；安装后可将 docker-compose.gpu.yml 加入 deploy/.env"
+      info "检测到 NVIDIA GPU 与容器运行时，正在进行 0 显存容器探针自检..."
+      if docker_exec_timeout 12 run --rm --gpus 'all,capabilities=utility' --entrypoint nvidia-smi "$LLM_OPS_IMAGE" -L >/dev/null 2>&1; then
+        compose_files="${compose_files}:docker-compose.gpu.yml"
+        ok "NVIDIA 容器运行时自检通过，已启用 0 显存占用 GPU 指标采集 (docker-compose.gpu.yml)"
+        gpu_ready=true
+      else
+        warn "NVIDIA 容器运行时 --gpus 启动自检未通过（常见于嵌套 DinD / Cloud Studio），自动切换免 toolkit 轻量直通..."
+      fi
+    fi
+    if [[ "$gpu_ready" != "true" ]]; then
+      if try_setup_nvidia_direct_overlay; then
+        compose_files="${compose_files}:docker-compose.gpu-direct.yml"
+        ok "免 toolkit 轻量直通自检通过，已启用 0 显存占用 NVIDIA GPU 指标采集 (docker-compose.gpu-direct.yml)"
+        gpu_ready=true
+      else
+        warn "NVIDIA GPU 容器采集探测未通过，自动降级为纯 CPU 监控模式（不影响大模型健康探活与自愈）"
+      fi
     fi
   elif command -v rocm-smi >/dev/null 2>&1 || [[ -x /opt/rocm/bin/rocm-smi ]]; then
     if [[ -e /dev/kfd && -d /dev/dri ]]; then

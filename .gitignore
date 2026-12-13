@@ -13,6 +13,7 @@ coverage.txt
 config.yaml
 configs/config.yaml
 deploy/.env
+deploy/docker-compose.gpu-direct.yml
 incidents/
 data/
 
