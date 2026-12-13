@@ -1359,6 +1359,7 @@ print_summary() {
   echo -e "    llm-ops incidents   查看自动自愈重启历史与故障现场快照"
   echo -e "    llm-ops test-alert  测试飞书/钉钉/企微/TG/Slack/邮件告警连通性"
   echo -e "    llm-ops doctor      一键体检（内存占用 / GPU 采集 / 目标探活）"
+  echo -e "    llm-ops uninstall   卸载平台（加 --all 一键彻底清理容器、数据卷与目录）"
   echo -e "${GREEN}======================================================================${NC}"
 }
 

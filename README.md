@@ -142,7 +142,8 @@ llm-ops logs llm-guard          # 查看守护引擎实时日志
 llm-ops up --dcgm               # 可选：额外开启 NVIDIA 官方 DCGM Exporter 进阶硬件监控
 llm-ops down                    # 停止监控栈（保留历史数据卷）
 llm-ops update                  # 拉取最新镜像与更新
-llm-ops uninstall               # 卸载平台
+llm-ops uninstall               # 交互式卸载平台（可选删数据卷/镜像/目录）
+llm-ops uninstall --all         # 免交互一键彻底卸载（停容器+删数据卷+删目录+删命令；加 --remove-images 同时删镜像）
 ```
 
 ---

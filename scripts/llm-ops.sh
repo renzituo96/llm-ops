@@ -74,7 +74,7 @@ LLM-Ops 轻量化大模型运维平台 CLI
   test-alert             向已启用的所有告警渠道发送连通性测试消息
   doctor                 一键体检（内存占用、GPU 采集、端口与探活状态）
   update                 更新代码与镜像并平滑重建
-  uninstall              卸载平台（可选清理历史数据）
+  uninstall [--all]      卸载平台（--all 一键彻底清理容器、数据卷与安装目录；可加 --remove-images）
 EOF
 }
 
@@ -301,16 +301,108 @@ cmd_update() {
   ok "更新完成"
 }
 
-cmd_uninstall() {
-  warn "即将卸载 LLM-Ops 监控平台（安装目录: ${LLM_OPS_HOME}）"
-  read -r -p "是否同时删除 Prometheus/Grafana 历史监控数据卷? (y/N): " del_vol
-  if [[ "$del_vol" =~ ^[Yy]$ ]]; then
-    compose_cmd down -v
-  else
-    compose_cmd down
+safe_remove_home() {
+  local target="$1"
+  local abs_target=""
+  abs_target="$(cd "$target" 2>/dev/null && pwd || true)"
+  if [[ -z "$abs_target" || "$abs_target" == "/" || "$abs_target" == "${HOME:-}" || "$abs_target" == "/root" || "$abs_target" == "/opt" || "$abs_target" == "/workspace" || "$abs_target" == "/tmp" ]]; then
+    warn "为防止误删系统/工作区目录，已跳过删除: ${target}"
+    return 1
   fi
-  rm -f /usr/local/bin/llm-ops "${HOME}/.local/bin/llm-ops" "${LLM_OPS_HOME}/bin/llm-ops" 2>/dev/null || true
-  ok "服务与命令已卸载。如需彻底清除配置文件，请手动执行: rm -rf ${LLM_OPS_HOME}"
+  if [[ ! -f "${abs_target}/deploy/docker-compose.yml" ]]; then
+    warn "目录 ${abs_target} 未找到 deploy/docker-compose.yml，已跳过删除"
+    return 1
+  fi
+  cd /tmp 2>/dev/null || cd /
+  rm -rf "$abs_target"
+  ok "已彻底删除安装目录: ${abs_target}"
+}
+
+remove_platform_images() {
+  local prefix="${DOCKER_REGISTRY_PREFIX:-}"
+  info "正在清理 LLM-Ops 平台镜像（不影响其他业务与大模型镜像）..."
+  docker_cmd rmi \
+    "${LLM_OPS_IMAGE}" \
+    "llm-ops/llm-guard:local" \
+    "${prefix}prom/prometheus:v2.55.1" \
+    "${prefix}prom/alertmanager:v0.27.0" \
+    "${prefix}prom/node-exporter:v1.8.2" \
+    "${prefix}grafana/grafana-oss:11.3.0" 2>/dev/null || true
+}
+
+remove_cli_bins() {
+  if [[ -e /usr/local/bin/llm-ops ]]; then
+    if [[ -w /usr/local/bin ]]; then
+      rm -f /usr/local/bin/llm-ops 2>/dev/null || true
+    elif command -v sudo >/dev/null 2>&1; then
+      sudo rm -f /usr/local/bin/llm-ops 2>/dev/null || true
+    fi
+  fi
+  rm -f "${HOME}/.local/bin/llm-ops" "${LLM_OPS_HOME}/bin/llm-ops" 2>/dev/null || true
+}
+
+cmd_uninstall() {
+  local purge_all=false
+  local remove_images=false
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all|--purge|-y|--yes) purge_all=true; shift ;;
+      --remove-images)        remove_images=true; shift ;;
+      -h|--help)
+        cat <<EOF
+用法: llm-ops uninstall [选项]
+
+选项:
+  --all, -y         免交互一键彻底卸载（删除容器、历史数据卷、安装目录与全局命令）
+  --remove-images   同时删除 LLM-Ops 拉取的监控组件镜像（不影响宿主机 Docker 与大模型容器）
+EOF
+        return 0
+        ;;
+      *) error "未知卸载参数: $1"; return 1 ;;
+    esac
+  done
+
+  warn "即将卸载 LLM-Ops 监控平台（安装目录: ${LLM_OPS_HOME}，不影响宿主机 Docker 与大模型容器）"
+
+  local del_vol="N"
+  local del_img="N"
+  local del_dir="N"
+  if [[ "$purge_all" == "true" ]]; then
+    del_vol="y"
+    del_dir="y"
+    [[ "$remove_images" == "true" ]] && del_img="y"
+  else
+    read -r -p "1. 是否同时删除 Prometheus/Grafana 历史监控数据卷? (y/N): " del_vol || true
+    if [[ "$remove_images" == "true" ]]; then
+      del_img="y"
+    else
+      read -r -p "2. 是否同时删除平台 Docker 镜像（llm-guard/Prometheus/Grafana/Alertmanager）? (y/N): " del_img || true
+    fi
+    read -r -p "3. 是否同时彻底删除安装目录 ${LLM_OPS_HOME}（含配置文件与故障快照）? (y/N): " del_dir || true
+  fi
+
+  info "正在停止并清理 LLM-Ops 容器与网络..."
+  if [[ -d "$DEPLOY_DIR" ]]; then
+    if [[ "$del_vol" =~ ^[Yy]$ ]]; then
+      compose_cmd --profile dcgm down -v --remove-orphans 2>/dev/null || compose_cmd down -v --remove-orphans 2>/dev/null || true
+    else
+      compose_cmd --profile dcgm down --remove-orphans 2>/dev/null || compose_cmd down --remove-orphans 2>/dev/null || true
+    fi
+  fi
+  docker_cmd rm -f llm-ops-guard llm-ops-prometheus llm-ops-alertmanager llm-ops-grafana llm-ops-node-exporter llm-ops-dcgm-exporter >/dev/null 2>&1 || true
+
+  if [[ "$del_img" =~ ^[Yy]$ ]]; then
+    remove_platform_images
+  fi
+
+  remove_cli_bins
+
+  if [[ "$del_dir" =~ ^[Yy]$ ]]; then
+    safe_remove_home "$LLM_OPS_HOME" || true
+    ok "LLM-Ops 已彻底卸载完成！"
+  else
+    ok "服务与全局命令 llm-ops 已卸载（保留配置目录: ${LLM_OPS_HOME}，如需手动清除可执行: rm -rf ${LLM_OPS_HOME}）"
+  fi
 }
 
 main() {
