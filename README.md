@@ -15,9 +15,9 @@
   - **三层健康探活**：L1 端口与健康接口存活 + L2 真实语义推理探活（`max_tokens=1` 流式实测 TTFT，精准抓出端口通但推理死锁的“假死”）+ L3 推理引擎原生指标归一化（KV Cache、排队数、Token 吞吐）；
   - **分级自愈与防雪崩熔断**：支持 **Docker 容器重启**、**宿主机 Systemd 服务重启** 与 **自定义恢复脚本**；内置冷却期与滑动窗口最大重启次数熔断，防止死循环拖垮宿主机；
   - **重启前故障现场快照**：每次自动重启前，自动抓取最后 200 行容器/Systemd 日志与 `nvidia-smi` 状态落盘至 `incidents/`，方便事后精准复盘。
-- **全环境通用，一键部署零门槛**：
-  - **双运行模式自动识别**：宿主机有 Docker 时自动启用 **Docker Compose 非特权隔离模式**；在无 Docker / 无 Systemd 的云端 GPU 租赁容器（如 AutoDL、RunPod、AMD Developer Cloud、Vast.ai、恒源云等）中自动切换为 **Native 单目录模式**，全部二进制与数据独立隔离在 `/opt/llm-ops/runtime/` 内，**绝不执行 `apt`、绝不触碰宿主机 Python/CUDA/ROCm 环境**；
-  - **全球 + 国内多镜像自动容灾**：海外直连 GitHub / Grafana 官方源；国内或代理受限网络低速时（`< 30 KB/s`）自动无缝切换至清华 TUNA / 南京大学 NJU / 华为云高速官方镜像；
+- **全环境 Docker 一键部署，零门槛开箱即用**：
+  - **无 Docker 自动安装，有 Docker 直接复用**：未安装 Docker 时，一键脚本自动按国内加速源（阿里云 / 清华 TUNA）或国外官方源（`get.docker.com` / `download.docker.com`）安装 Docker CE + Compose 并启动；宿主机已有 Docker 时直接复用，**绝不改动已有 `/etc/docker/daemon.json`、绝不重启宿主机正在运行的大模型容器**；
+  - **国内加速 vs 国外官方智能分流**：国外服务器直连 GitHub / Docker 官方源；国内服务器通过 `--cn`（或自动探测）全程走国内高速加速镜像源，并兼容阿里云/腾讯云/AWS 裸机以及 Cloud Studio (DinD) 容器环境；
   - **NVIDIA + AMD ROCm 双生态 0 显存监控**：自动识别 `nvidia-smi` 与 `rocm-smi`，暴露完全统一的 `llm_gpu_*` 指标，同一套 Grafana GPU 大盘与告警规则双厂商直接通用。
 - **全面适配主流推理引擎与任意自定义端口**：
   - 原生适配 **vLLM、Ollama、SGLang、llama.cpp (`llama-server`)、TGI、Xinference、LMDeploy、LocalAI 及任意 OpenAI 兼容端点**；
@@ -29,23 +29,23 @@
 
 ## 快速开始（一键命令部署）
 
-> 全环境自动识别：**有 Docker 自动走非特权容器模式，无 Docker（如裸机/云端算力容器）自动走 Native 单目录模式**；请根据服务器网络位置选择对应命令：
+> 全自动 Docker 部署：**无 Docker 时自动安装 Docker CE + Compose，有 Docker 时直接继续走 Docker（不改动已有配置）**；请根据服务器网络位置选择对应命令：
 
-### 🌍 海外服务器 / 国际网络（直连 GitHub & 官方源，若不通自动切国内高速源）
+### 🌍 国外服务器 / 国际网络（全程官方源：GitHub + Docker 官方源）
 
 ```bash
 curl -fSL --connect-timeout 10 --max-time 30 https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash
 ```
 
-### 🇨🇳 国内服务器 / 阿里云 / 腾讯云 / Cloud Studio / 算力云（全程国内高速镜像加速）
+### 🇨🇳 国内服务器 / 阿里云 / 腾讯云 / 算力云（全程国内加速镜像源）
 
 ```bash
 curl -fSL --connect-timeout 10 --max-time 30 https://gh-proxy.com/https://raw.githubusercontent.com/renzituo96/llm-ops/main/scripts/install.sh | bash -s -- --cn
 ```
 
-> - **默认安装到当前目录 `./llm-ops`**（防止容器内 `/opt` 等目录不存在或无权限，亦可通过 `--dir /opt/llm-ops` 自定义目录）；
-> - `--cn` 会跳过缓慢的海外直连，优先走 **清华 TUNA / 北外 BFSU / 南京大学 NJU / 华为云 / 阿里云 / DaoCloud** 全链路高速镜像，且内置多站容灾、低速自动切换与交互超时防卡死保护；
-> - 即使执行了海外命令，如果检测到直连 GitHub 受限，脚本也会在 3 秒后**自动切换为国内高速镜像模式**。
+> - **默认安装到当前目录 `./llm-ops`**（防止 `/opt` 等目录不存在或无权限，亦可通过 `--dir /opt/llm-ops` 自定义目录）；
+> - **国内模式（`--cn`）**：自动走 **阿里云 / 清华 TUNA（Docker CE 安装）+ DaoCloud / 1ms（Docker 镜像加速）+ GitHub 加速站（源码）**；且仅在**本脚本全新安装 Docker 且原本无 `/etc/docker/daemon.json`** 时写入默认加速配置，宿主机已有 Docker 则零侵入；
+> - **自动探测容灾**：即使运行国外命令，若检测到直连 GitHub / `download.docker.com` 受限，脚本也会在 3 秒后**自动切换为国内加速镜像源**；部署完成后自动探测并展示**公网 IPv4 访问地址**。
 
 如果你的大模型修改了默认端口（例如 vLLM 跑在 `18000`、Ollama 跑在 `21434`），安装脚本会自动通过 Docker / 宿主机 `/proc` 进程发现；也可以在安装时直接显式传入端口或远程地址：
 
@@ -83,10 +83,10 @@ LLM_OPS_GH_PROXY="https://ghfast.top" \
 LLM_OPS_DOCKER_REGISTRY_PREFIX="docker.1ms.run/" \
   bash ./llm-ops/scripts/install.sh --cn
 
-# 示例 3：按需替换单个组件镜像（如 Alpine / Go / Prometheus / Grafana）
+# 示例 3：按需替换 Docker CE 安装源 / daemon 加速源 / Alpine 构建源
+LLM_OPS_DOCKER_CE_MIRROR="https://mirrors.tuna.tsinghua.edu.cn/docker-ce" \
+LLM_OPS_DOCKER_DAEMON_MIRRORS="https://docker.1ms.run,https://docker.m.daocloud.io" \
 LLM_OPS_ALPINE_MIRROR="mirrors.tuna.tsinghua.edu.cn" \
-LLM_OPS_GO_MIRROR="https://golang.google.cn/dl" \
-LLM_OPS_GRAFANA_MIRROR="https://dl.grafana.com/oss/release/" \
   bash ./llm-ops/scripts/install.sh --cn
 ```
 
@@ -94,17 +94,15 @@ LLM_OPS_GRAFANA_MIRROR="https://dl.grafana.com/oss/release/" \
 
 ### 方式二：直接修改脚本与配置文件（永久替换 / Fork 自维护）
 
-所有镜像源均集中在 [`scripts/install.sh`](scripts/install.sh) 文件顶部（约第 22–36 行）与 [`deploy/.env`](deploy/.env.example)，对照下表即可精准替换：
+所有镜像源均集中在 [`scripts/install.sh`](scripts/install.sh) 文件顶部（约第 23–36 行）与 [`deploy/.env`](deploy/.env.example)，对照下表即可精准替换：
 
 | 用途 / 组件 | 默认国内镜像源 | 覆盖环境变量 | 修改位置 | 常见备选源参考 |
 | :--- | :--- | :--- | :--- | :--- |
-| **GitHub 脚本/源码/Release 加速** | `https://gh-proxy.com`（备 `https://ghfast.top`、`https://gh-proxy.org`） | `LLM_OPS_GH_PROXY` / `LLM_OPS_CN_GH_PROXY` | `scripts/install.sh` 顶部变量区 | `https://ghfast.top`、`https://gh-proxy.org`、自建 Cloudflare Worker 代理 |
-| **Docker 公共镜像（Prom/Grafana/AM/构建基础镜像）** | `docker.m.daocloud.io/` | `LLM_OPS_DOCKER_REGISTRY_PREFIX` | `deploy/.env` 中 `DOCKER_REGISTRY_PREFIX` / `Dockerfile` | 优先配置 `/etc/docker/daemon.json` 镜像加速，或 `docker.1ms.run/`、云厂商容器镜像加速 |
+| **GitHub 脚本/源码/Compose 插件加速** | `https://gh-proxy.com`（备 `https://ghfast.top`、`https://gh-proxy.org`） | `LLM_OPS_GH_PROXY` / `LLM_OPS_CN_GH_PROXY` | `scripts/install.sh` 顶部变量区 | `https://ghfast.top`、`https://gh-proxy.org`、自建 Cloudflare Worker 代理 |
+| **Docker CE 自动安装软件源** | 阿里云 `mirrors.aliyun.com/docker-ce`（备 清华 TUNA） | `LLM_OPS_DOCKER_INSTALL_MIRROR` / `LLM_OPS_DOCKER_CE_MIRROR` | `scripts/install.sh` 顶部变量区 | `https://mirrors.tuna.tsinghua.edu.cn/docker-ce`、`https://mirrors.huaweicloud.com/docker-ce`、`AzureChinaCloud` |
+| **新装 Docker 默认 `daemon.json` 加速** | `https://docker.m.daocloud.io,https://docker.1ms.run` | `LLM_OPS_DOCKER_DAEMON_MIRRORS` | `scripts/install.sh` 顶部变量区 / `/etc/docker/daemon.json` | 云厂商专属容器镜像加速地址（阿里云 ACR / 腾讯云镜像加速） |
+| **Docker 公共镜像前缀（Prom/Grafana/AM/基础镜像）** | `docker.m.daocloud.io/`（仅无 `daemon.json` 加速时自动启用） | `LLM_OPS_DOCKER_REGISTRY_PREFIX` | `deploy/.env` 中 `DOCKER_REGISTRY_PREFIX` / `Dockerfile` | `docker.1ms.run/`、自建 Harbor / 私有仓库前缀 |
 | **Docker 构建 Alpine 软件源** | `mirrors.aliyun.com` | `LLM_OPS_ALPINE_MIRROR` | `scripts/install.sh` 顶部 / `Dockerfile` 的 `ALPINE_MIRROR` | `mirrors.tuna.tsinghua.edu.cn`、`mirrors.ustc.edu.cn`、`dl-cdn.alpinelinux.org` |
-| **Go 工具链（Native 编译兜底）** | `https://mirrors.aliyun.com/golang` | `LLM_OPS_GO_MIRROR` | `scripts/install.sh` 顶部变量区 | `https://golang.google.cn/dl`、`https://go.dev/dl` |
-| **Prometheus 二进制（Native）** | 清华 TUNA（备 北外 BFSU、南大 NJU） | `LLM_OPS_PROM_MIRROR` / `LLM_OPS_PROM_MIRROR_BACKUP` | `scripts/install.sh` 顶部变量区 | `mirrors.bfsu.edu.cn`、`mirror.nju.edu.cn` |
-| **Alertmanager / Node Exporter（Native）** | 南大 NJU（备 3 路 GitHub 加速与低速兜底） | `LLM_OPS_AM_MIRROR` / `LLM_OPS_NE_MIRROR` | `scripts/install.sh` 顶部变量区 | 搭配可用 `LLM_OPS_GH_PROXY` 代理 GitHub Release |
-| **Grafana 二进制（Native）** | 华为云 `mirrors.huaweicloud.com/grafana/` | `LLM_OPS_GRAFANA_MIRROR` | `scripts/install.sh` 顶部变量区 | 官方 `https://dl.grafana.com/oss/release/`、清华 APT 源 |
 
 #### 已安装后想更换 Docker 镜像源
 只需编辑 `./llm-ops/deploy/.env` 中的 `DOCKER_REGISTRY_PREFIX=`（或直接配置系统 `/etc/docker/daemon.json` 的 `registry-mirrors` 并重启 Docker），然后重新启动即可：
@@ -116,8 +114,8 @@ llm-ops up
 
 ### 方式三：极端受限 / 内网环境的本地离线兜底
 
-- **Docker 模式**：先在有网环境克隆仓库并传到服务器，执行 `bash scripts/install.sh --build-local` 本地构建核心镜像（`llm-guard` 纯 Go 标准库、**零第三方依赖**，无需访问 `proxy.golang.org`）；
-- **Native 模式**：提前下载好 `llm-guard`、`prometheus`、`alertmanager`、`node_exporter` 放入 `./llm-ops/runtime/bin/`（加 `chmod +x`），将 Grafana 解压到 `./llm-ops/runtime/grafana/`，再运行 `bash ./llm-ops/scripts/install.sh --mode native`——脚本检测到已有二进制会自动**跳过下载直接启动**。
+- 先在有网环境克隆仓库并传到服务器，执行 `bash scripts/install.sh --build-local` 本地构建核心镜像（`llm-guard` 纯 Go 标准库、**零第三方依赖**，无需访问 `proxy.golang.org`）；
+- 若内网无法拉取公共镜像，可提前 `docker save` / `docker load` 导入 `prom/prometheus`、`prom/alertmanager`、`prom/node-exporter`、`grafana/grafana-oss` 四个镜像后直接运行 `llm-ops up`。
 
 安装完成后，终端会输出访问地址与默认账号密码：
 - **Grafana 专业大盘**：`http://<服务器IP>:3001`（默认账号 `admin`，密码 `llmops123`）
@@ -199,19 +197,18 @@ targets:
 | `grafana` | **0 MB** | **0.05%** | **~76.2 MiB** | 256 MB | 0.50 核 |
 | **合计** | **0 MB** | **~0.11%** | **~134.3 MiB** | **880 MB** | **1.95 核** |
 
-### 2. 无 Docker 云端 AMD GPU 容器实测（Native 模式 + 多模型 + 高并发）
-> 实测环境：**AMD Radeon Graphics (`gfx1100`, 48 GB 显存 / ROCm 7.2.4)** 无 Docker、无 Systemd、无 `ss` 云端容器：
+### 2. 宿主机多模型 + 高并发 + AMD ROCm GPU 实测
+> 实测环境：**AMD Radeon Graphics (`gfx1100`, 48 GB 显存 / ROCm 7.2.4)**：
 
 - **GPU 显存零侵入**：`rocm-smi --showpids` 核验 `llm-guard` 进程 **0 MB 显存占用**；
-- **多模型自动发现与监控**：纯 Go `/proc` 零配置同时发现 3 个自定义端口模型（`18081` vLLM、`18082` SGLang、`18083` Ollama），Prometheus HTTP SD 全绿；
+- **多模型自动发现与监控**：自动发现 3 个自定义端口模型（`18081` vLLM、`18082` SGLang、`18083` Ollama），Prometheus HTTP SD 全绿；
 - **高并发压测**：48 并发 540 次混合请求（真实 GPU 推理 + 360 次 `llm-guard` 接口并发），**1,227 req/s、100% 成功率**，`llm-guard` 内存压测前后恒定 **`7.00 MiB`** 无泄漏；
 - **单模型假死故障隔离**：向模型 2 注入推理死锁后，`llm-guard` 自动抓出 `rocm-smi` 现场快照并重启模型 2 恢复服务，期间模型 1 与模型 3 **100% 持续正常服务零中断**。
 
 ### 宿主机环境安全与隔离说明
 
-- **Docker 模式默认全程非特权运行**：独立容器、独立桥接网络与数据卷，不修改宿主机 Python / CUDA / ROCm 环境；`node-exporter` 仅只读（`:ro`）挂载根分区；仅在需要容器内重启宿主机 `systemd` 服务时才按需加载 `docker-compose.systemd.yml`；
-- **Native 模式单目录隔离**：全部运行组件、数据与 PID 日志严格封装在 `/opt/llm-ops/runtime/` 中，零 `apt` 安装，不污染任何 Python 虚拟环境；
-- **一键零残留卸载**：执行 `llm-ops uninstall` 即可完整清理。
+- **默认全程非特权容器运行**：独立容器、独立桥接网络与数据卷，不修改宿主机 Python / CUDA / ROCm 环境；宿主机已有 Docker 时绝不改动 `/etc/docker/daemon.json` 或重启宿主机 `dockerd`；`node-exporter` 仅只读（`:ro`）挂载宿主机路径（并自动兼容 Cloud Studio / DinD 非共享挂载环境）；仅在需要容器内重启宿主机 `systemd` 服务时才按需加载 `docker-compose.systemd.yml`；
+- **一键零残留卸载**：执行 `llm-ops uninstall` 即可完整清理容器与全局命令。
 
 ---
 
@@ -231,23 +228,23 @@ targets:
 │   ├── notify/                 # Alertmanager 网关与 7 大告警渠道渲染分发
 │   └── server/                 # HTTP API、Prometheus HTTP SD 与零停机热加载
 ├── deploy/
-│   ├── docker-compose.yml          # 核心轻量化编排（带 CPU/内存硬限制与可选 dcgm profile）
-│   ├── docker-compose.host-net.yml # Linux 非特权 host-net 增强（支持 127.0.0.1 自定义端口）
-│   ├── docker-compose.systemd.yml  # 可选：宿主机 Systemd 裸机模型自愈叠加配置（按需启用）
-│   ├── docker-compose.gpu.yml      # 0 显存占用 NVIDIA utility 能力叠加配置
-│   ├── docker-compose.rocm.yml     # 0 显存占用 AMD ROCm 透传叠加配置
-│   ├── prometheus/                 # Prometheus 动态发现配置与 18 条大模型/GPU/节点告警规则
-│   ├── alertmanager/               # 告警分组、抑制防轰炸与网关路由
-│   └── grafana/                    # 自动 Provisioning 数据源与 3 套中文专业 Dashboard JSON
-├── configs/config.example.yaml     # 完整注释配置模板
+│   ├── docker-compose.yml              # 核心轻量化编排（带 CPU/内存硬限制与可选 dcgm profile）
+│   ├── docker-compose.host-net.yml     # Linux 非特权 host-net 增强（支持 127.0.0.1 自定义端口）
+│   ├── docker-compose.node-rootfs.yml  # 宿主机全盘挂载点监控叠加配置（按 mountinfo 自动启用）
+│   ├── docker-compose.systemd.yml      # 可选：宿主机 Systemd 裸机模型自愈叠加配置（按需启用）
+│   ├── docker-compose.gpu.yml          # 0 显存占用 NVIDIA utility 能力叠加配置
+│   ├── docker-compose.rocm.yml         # 0 显存占用 AMD ROCm 透传叠加配置
+│   ├── prometheus/                     # Prometheus 动态发现配置与 18 条大模型/GPU/节点告警规则
+│   ├── alertmanager/                   # 告警分组、抑制防轰炸与网关路由
+│   └── grafana/                        # 自动 Provisioning 数据源与 3 套中文专业 Dashboard JSON
+├── configs/config.example.yaml         # 完整注释配置模板
 ├── scripts/
-│   ├── install.sh                  # 全环境通用一键安装向导 (Docker & Native 自动适配 + 多镜像容灾)
-│   ├── llm-ops.sh                  # 日常运维管理 CLI（双模式透明一致）
-│   └── native-ctl.sh               # Native 模式单目录进程与配置控制器
-├── .github/workflows/          # GitHub Actions 自动测试与多架构 GHCR 镜像发布
-├── Dockerfile                  # 多阶段极简镜像构建（零外部依赖，<20MB）
-├── Makefile                    # 本地编译、测试、构建快捷命令
-└── LICENSE                     # MIT License
+│   ├── install.sh                      # 纯 Docker 一键安装向导（无 Docker 自动装 Docker + 国内/国外源分流）
+│   └── llm-ops.sh                      # 日常运维管理 CLI
+├── .github/workflows/                  # GitHub Actions 自动测试与多架构 GHCR 镜像发布
+├── Dockerfile                          # 多阶段极简镜像构建（零外部依赖，<20MB）
+├── Makefile                            # 本地编译、测试、构建快捷命令
+└── LICENSE                             # MIT License
 ```
 
 ---
@@ -255,8 +252,7 @@ targets:
 ## 自动化构建与发布 (CI/CD)
 
 本项目已配置 [`.github/workflows/ci-release.yml`](.github/workflows/ci-release.yml)：
-- 每次推送至 `main` 分支自动执行 `go vet`、`go test -race`、YAML/JSON/Shell 校验、`promtool`/`amtool` 规则校验，并构建发布 `linux/amd64` + `linux/arm64` 多架构镜像至 `ghcr.io/renzituo96/llm-ops:latest`；
-- 推送语义化版本标签（如 `git tag v1.0.0 && git push origin v1.0.0`）时，额外自动编译并发布无 Docker 环境直用的 `llm-guard-linux-amd64` / `llm-guard-linux-arm64` 静态二进制至 GitHub Releases。
+- 每次推送至 `main` 分支或语义化版本标签（如 `v1.0.5`）自动执行 `go vet`、`go test -race`、YAML/JSON/Shell 校验、`promtool`/`amtool` 规则校验，并构建发布 `linux/amd64` + `linux/arm64` 多架构镜像至 `ghcr.io/renzituo96/llm-ops:latest`；
 - 如希望所有用户免编译秒拉镜像，请在 GitHub Packages 页面将 `llm-ops` 镜像可见性设为 **Public**。
 
 ---

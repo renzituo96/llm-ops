@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ==============================================================================
-# llm-ops 日常运维管理 CLI（透明支持 Docker 模式与 Native 单目录模式）
+# llm-ops 日常运维管理 CLI（Docker 模式）
 # ==============================================================================
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,7 +10,6 @@ LLM_OPS_HOME="${LLM_OPS_HOME:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 DEPLOY_DIR="${LLM_OPS_HOME}/deploy"
 ENV_FILE="${DEPLOY_DIR}/.env"
 CONFIG_FILE="${LLM_OPS_HOME}/config.yaml"
-NATIVE_CTL="${LLM_OPS_HOME}/scripts/native-ctl.sh"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -31,7 +30,6 @@ if [[ -f "$ENV_FILE" ]]; then
   set +a
 fi
 
-LLM_OPS_MODE="${LLM_OPS_MODE:-docker}"
 LLM_GUARD_PORT="${LLM_GUARD_PORT:-9108}"
 PROMETHEUS_PORT="${PROMETHEUS_PORT:-9090}"
 GRAFANA_PORT="${GRAFANA_PORT:-3001}"
@@ -42,13 +40,23 @@ local_curl() {
   curl --noproxy '*' "$@"
 }
 
+docker_cmd() {
+  if docker info >/dev/null 2>&1; then
+    docker "$@"
+  elif [[ "$(id -u)" -ne 0 ]] && command -v sudo >/dev/null 2>&1 && sudo docker info >/dev/null 2>&1; then
+    sudo docker "$@"
+  else
+    docker "$@"
+  fi
+}
+
 compose_cmd() {
-  (cd "$DEPLOY_DIR" && docker compose "$@")
+  (cd "$DEPLOY_DIR" && docker_cmd compose "$@")
 }
 
 usage() {
   cat <<EOF
-LLM-Ops 轻量化大模型运维平台 CLI (当前模式: ${LLM_OPS_MODE})
+LLM-Ops 轻量化大模型运维平台 CLI
 
 用法: llm-ops <command> [args]
 
@@ -65,7 +73,7 @@ LLM-Ops 轻量化大模型运维平台 CLI (当前模式: ${LLM_OPS_MODE})
   incidents              查看自动自愈重启记录与故障现场快照文件
   test-alert             向已启用的所有告警渠道发送连通性测试消息
   doctor                 一键体检（内存占用、GPU 采集、端口与探活状态）
-  update                 更新代码与组件并平滑重建
+  update                 更新代码与镜像并平滑重建
   uninstall              卸载平台（可选清理历史数据）
 EOF
 }
@@ -85,43 +93,27 @@ detect_public_ip_quick() {
 }
 
 cmd_up() {
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" start
-  else
-    local extra=()
-    [[ "${1:-}" == "--dcgm" ]] && extra+=("--profile" "dcgm")
-    compose_cmd "${extra[@]}" up -d --remove-orphans
-  fi
+  local extra=()
+  [[ "${1:-}" == "--dcgm" ]] && extra+=("--profile" "dcgm")
+  compose_cmd "${extra[@]}" up -d --remove-orphans
   local pub_ip
   pub_ip="$(detect_public_ip_quick)"
   ok "LLM-Ops 已启动 (Grafana: http://${pub_ip}:${GRAFANA_PORT} | Prometheus: http://${pub_ip}:${PROMETHEUS_PORT} | Alertmanager: http://${pub_ip}:${ALERTMANAGER_PORT})"
 }
 
 cmd_down() {
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" stop
-  else
-    compose_cmd down
-  fi
+  compose_cmd down
   ok "LLM-Ops 已停止"
 }
 
 cmd_restart() {
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" restart
-  else
-    compose_cmd restart
-  fi
+  compose_cmd restart
   ok "LLM-Ops 已重启"
 }
 
 cmd_status() {
-  echo -e "${CYAN}=== 服务运行状态 (${LLM_OPS_MODE} 模式) ===${NC}"
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" status
-  else
-    compose_cmd ps
-  fi
+  echo -e "${CYAN}=== 容器运行状态 ===${NC}"
+  compose_cmd ps
   echo ""
   echo -e "${CYAN}=== llm-guard 探活与自愈状态 ===${NC}"
   if command -v curl >/dev/null 2>&1; then
@@ -133,31 +125,19 @@ cmd_status() {
 }
 
 cmd_logs() {
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" logs "${1:-llm-guard}"
-  else
-    compose_cmd logs -f --tail=100 "$@"
-  fi
+  compose_cmd logs -f --tail=100 "$@"
 }
 
 cmd_discover() {
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    "${LLM_OPS_HOME}/runtime/bin/llm-guard" discover "$@"
-  else
-    local flags=("--rm" "-v" "/var/run/docker.sock:/var/run/docker.sock")
-    if [[ "$(uname -s)" == "Linux" ]]; then
-      flags+=("--network" "host" "--pid" "host")
-    fi
-    docker run "${flags[@]}" "$LLM_OPS_IMAGE" discover "$@"
+  local flags=("--rm" "-v" "/var/run/docker.sock:/var/run/docker.sock")
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    flags+=("--network" "host" "--pid" "host")
   fi
+  docker_cmd run "${flags[@]}" "$LLM_OPS_IMAGE" discover "$@"
 }
 
 validate_config_file() {
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    "${LLM_OPS_HOME}/runtime/bin/llm-guard" check -config "$CONFIG_FILE" >/dev/null 2>&1
-  else
-    docker exec llm-ops-guard llm-guard check -config /etc/llm-ops/config.yaml >/dev/null 2>&1
-  fi
+  docker_cmd exec llm-ops-guard llm-guard check -config /etc/llm-ops/config.yaml >/dev/null 2>&1
 }
 
 cmd_add_target() {
@@ -284,13 +264,9 @@ cmd_test_alert() {
 }
 
 cmd_doctor() {
-  echo -e "${CYAN}=== 1. LLM-Ops 自身资源开销体检 (${LLM_OPS_MODE} 模式) ===${NC}"
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" status
-  else
-    docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}" \
-      llm-ops-guard llm-ops-prometheus llm-ops-grafana llm-ops-alertmanager llm-ops-node-exporter 2>/dev/null || true
-  fi
+  echo -e "${CYAN}=== 1. LLM-Ops 容器资源开销体检 ===${NC}"
+  docker_cmd stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}" \
+    llm-ops-guard llm-ops-prometheus llm-ops-grafana llm-ops-alertmanager llm-ops-node-exporter 2>/dev/null || true
 
   echo ""
   echo -e "${CYAN}=== 2. 核心接口连通性 ===${NC}"
@@ -319,34 +295,21 @@ cmd_update() {
     info "拉取最新源码..."
     git -C "$LLM_OPS_HOME" pull --ff-only || warn "git pull 跳过"
   fi
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    info "重新编译/更新 Native 运行时..."
-    bash "${LLM_OPS_HOME}/scripts/install.sh" --mode native --dir "$LLM_OPS_HOME" --non-interactive
-  else
-    info "更新容器镜像并重建..."
-    compose_cmd pull || true
-    compose_cmd up -d --remove-orphans
-  fi
+  info "更新容器镜像并重建..."
+  compose_cmd pull || true
+  compose_cmd up -d --remove-orphans
   ok "更新完成"
 }
 
 cmd_uninstall() {
-  warn "即将卸载 LLM-Ops 监控平台（安装目录: ${LLM_OPS_HOME}，模式: ${LLM_OPS_MODE}）"
-  if [[ "$LLM_OPS_MODE" == "native" ]]; then
-    LLM_OPS_HOME="$LLM_OPS_HOME" "$NATIVE_CTL" stop || true
-    read -r -p "是否同时删除 runtime 二进制与历史监控数据? (y/N): " del_rt
-    if [[ "$del_rt" =~ ^[Yy]$ ]]; then
-      rm -rf "${LLM_OPS_HOME}/runtime"
-    fi
+  warn "即将卸载 LLM-Ops 监控平台（安装目录: ${LLM_OPS_HOME}）"
+  read -r -p "是否同时删除 Prometheus/Grafana 历史监控数据卷? (y/N): " del_vol
+  if [[ "$del_vol" =~ ^[Yy]$ ]]; then
+    compose_cmd down -v
   else
-    read -r -p "是否同时删除 Prometheus/Grafana 历史监控数据卷? (y/N): " del_vol
-    if [[ "$del_vol" =~ ^[Yy]$ ]]; then
-      compose_cmd down -v
-    else
-      compose_cmd down
-    fi
+    compose_cmd down
   fi
-  rm -f /usr/local/bin/llm-ops "${HOME}/.local/bin/llm-ops" 2>/dev/null || true
+  rm -f /usr/local/bin/llm-ops "${HOME}/.local/bin/llm-ops" "${LLM_OPS_HOME}/bin/llm-ops" 2>/dev/null || true
   ok "服务与命令已卸载。如需彻底清除配置文件，请手动执行: rm -rf ${LLM_OPS_HOME}"
 }
 
