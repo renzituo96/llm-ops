@@ -184,35 +184,6 @@ targets:
 
 ---
 
-## 整套平台实测性能与资源开销
-
-### 1. 极限低配 CPU 服务器实测（Docker 模式）
-> 实测环境：**2 核 CPU / 1.7 GiB 内存** Debian 13 云服务器（同时运行真实 Ollama `qwen2.5:0.5b` 模型，Swap 占用为 `0 B`）：
-
-| 组件 | GPU 显存占用 | 实测 CPU | 实测内存占用 | 内存硬限额 (`mem_limit`) | CPU 硬限额 |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `llm-guard` (Go) | **0 MB** | **0.00%** | **~4.1 MiB** | 128 MB | 0.50 核 |
-| `node-exporter` (精简采集) | **0 MB** | **0.00%** | **~5.4 MiB** | 48 MB | 0.20 核 |
-| `alertmanager` | **0 MB** | **0.06%** | **~15.1 MiB** | 64 MB | 0.25 核 |
-| `prometheus` | **0 MB** | **0.00%** | **~33.5 MiB** | 384 MB | 0.50 核 |
-| `grafana` | **0 MB** | **0.05%** | **~76.2 MiB** | 256 MB | 0.50 核 |
-| **合计** | **0 MB** | **~0.11%** | **~134.3 MiB** | **880 MB** | **1.95 核** |
-
-### 2. 宿主机多模型 + 高并发 + AMD ROCm GPU 实测
-> 实测环境：**AMD Radeon Graphics (`gfx1100`, 48 GB 显存 / ROCm 7.2.4)**：
-
-- **GPU 显存零侵入**：`rocm-smi --showpids` 核验 `llm-guard` 进程 **0 MB 显存占用**；
-- **多模型自动发现与监控**：自动发现 3 个自定义端口模型（`18081` vLLM、`18082` SGLang、`18083` Ollama），Prometheus HTTP SD 全绿；
-- **高并发压测**：48 并发 540 次混合请求（真实 GPU 推理 + 360 次 `llm-guard` 接口并发），**1,227 req/s、100% 成功率**，`llm-guard` 内存压测前后恒定 **`7.00 MiB`** 无泄漏；
-- **单模型假死故障隔离**：向模型 2 注入推理死锁后，`llm-guard` 自动抓出 `rocm-smi` 现场快照并重启模型 2 恢复服务，期间模型 1 与模型 3 **100% 持续正常服务零中断**。
-
-### 宿主机环境安全与隔离说明
-
-- **默认全程非特权容器运行**：独立容器、独立桥接网络与数据卷，不修改宿主机 Python / CUDA / ROCm 环境；宿主机已有 Docker 时绝不改动 `/etc/docker/daemon.json` 或重启宿主机 `dockerd`；`node-exporter` 仅只读（`:ro`）挂载宿主机路径（并自动兼容 Cloud Studio / DinD 非共享挂载环境）；仅在需要容器内重启宿主机 `systemd` 服务时才按需加载 `docker-compose.systemd.yml`；
-- **一键零残留卸载**：执行 `llm-ops uninstall` 即可完整清理容器与全局命令。
-
----
-
 ## 项目目录结构
 
 ```text
